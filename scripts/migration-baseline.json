@@ -1,0 +1,37 @@
+{
+  "sourceRevision": "9a7e1f9d11379780c01392073f8c4222b762d780",
+  "migrations": [
+    {
+      "name": "0001_identity_users.sql",
+      "gitBlobSha": "ee36e1d84563b6908147d158052ea2c23ea9c53b"
+    },
+    {
+      "name": "0002_oidc_core.sql",
+      "gitBlobSha": "9da821e848ea4574cb60777e5295802f40af49e9"
+    },
+    {
+      "name": "0003_identity_methods.sql",
+      "gitBlobSha": "ccbc69b96347730d139d1b2503dc0b3efeaaa257"
+    },
+    {
+      "name": "0004_rate_limits.sql",
+      "gitBlobSha": "b2ccad8251dc68e1c98f17d723fed0efe3ceccad"
+    },
+    {
+      "name": "0005_confidential_clients.sql",
+      "gitBlobSha": "2fe3d88a482c8b2f56b81418ad4e88e09d974e95"
+    },
+    {
+      "name": "0006_confidential_revocation.sql",
+      "gitBlobSha": "0512017935adf744c5d42467ef0ad748c952346e"
+    },
+    {
+      "name": "0007_enabled_grant_guard.sql",
+      "gitBlobSha": "b328b7ba6da927b04f8185ce31765cbd51c527f2"
+    },
+    {
+      "name": "0008_engineering_runners.sql",
+      "gitBlobSha": "012c9e2c675a91b78f24b87174f6e29025ba2439"
+    }
+  ]
+}

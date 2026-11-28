@@ -1,0 +1,2 @@
+# Preserve exact committed migration bytes on every platform.
+/migrations/*.sql -text
