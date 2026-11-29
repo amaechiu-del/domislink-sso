@@ -15,3 +15,12 @@ CREATE TRIGGER central_email_otp_guard BEFORE UPDATE ON central_email_otp_challe
 BEGIN
  SELECT CASE WHEN OLD.consumed_at IS NOT NULL OR NEW.challenge_id<>OLD.challenge_id OR NEW.subject_id<>OLD.subject_id OR NEW.purpose<>OLD.purpose OR NEW.recipient_digest<>OLD.recipient_digest OR NEW.code_digest<>OLD.code_digest OR NEW.issued_at<>OLD.issued_at OR NEW.expires_at<>OLD.expires_at OR NEW.attempts<>OLD.attempts+1 THEN RAISE(ABORT,'otp_invalid_transition') END;
 END;
+
+CREATE INDEX central_email_otp_recipient_time ON central_email_otp_challenges(recipient_digest,issued_at);
+CREATE INDEX central_email_otp_subject_time ON central_email_otp_challenges(subject_id,issued_at);
+CREATE TRIGGER central_email_otp_issue_guard BEFORE INSERT ON central_email_otp_challenges
+BEGIN
+ SELECT CASE WHEN NEW.attempts<>0 OR NEW.consumed_at IS NOT NULL THEN RAISE(ABORT,'otp_invalid_initial_state') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM central_email_otp_challenges WHERE subject_id=NEW.subject_id AND issued_at>NEW.issued_at-60) OR EXISTS(SELECT 1 FROM central_email_otp_challenges WHERE recipient_digest=NEW.recipient_digest AND issued_at>NEW.issued_at-60) THEN RAISE(ABORT,'otp_cooldown') END;
+ SELECT CASE WHEN (SELECT COUNT(*) FROM central_email_otp_challenges WHERE subject_id=NEW.subject_id AND issued_at>NEW.issued_at-3600)>=5 OR (SELECT COUNT(*) FROM central_email_otp_challenges WHERE recipient_digest=NEW.recipient_digest AND issued_at>NEW.issued_at-3600)>=5 THEN RAISE(ABORT,'otp_hourly_limit') END;
+END;
