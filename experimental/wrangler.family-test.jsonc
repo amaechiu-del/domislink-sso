@@ -1,0 +1,12 @@
+{
+  "name": "family-local-test",
+  "compatibility_date": "2025-01-09",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "local-family-only",
+      "database_id": "00000000-0000-4000-8000-000000000003",
+      "remote": false
+    }
+  ]
+}
