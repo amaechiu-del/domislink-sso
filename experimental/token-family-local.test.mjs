@@ -61,3 +61,18 @@ test('isolated gateway adapter hashes issuance, scopes rotation and revokes desc
  assert.equal(await g.revoke('f'),true);assert.equal(await g.rotate('f',1,next,'d'.repeat(40)),false);
  }finally{await p.dispose();}
 });
+
+import {isolatedOAuth} from './family-oauth.mjs';
+test('local OAuth replay invalidates all opaque access descendants',async()=>{
+ const p=await getPlatformProxy({configPath:'experimental/wrangler.family-test.jsonc',persist:false,remoteBindings:false,envFiles:[]});try{
+ const DB=p.env.DB;for(const file of ['token-family-schema.sql','family-oauth-schema.sql'])for(const q of readFileSync(new URL(file,import.meta.url),'utf8').split(';').filter(s=>s.trim()))await DB.prepare(q).run();
+ const handler=isolatedOAuth({DB,DEPLOYMENT_ENV:'local-family-experiment'},async req=>req.headers.get('authorization')==='fixture'?{clientId:'c',subject:'s',codeConsumed:true}:null);
+ const call=(path,body,auth='fixture')=>handler(new Request('https://local.test/oauth/'+path,{method:'POST',headers:{authorization:auth},body:new URLSearchParams(body)}));
+ assert.equal((await call('token',{grant_type:'authorization_code'},'bad')).status,401);
+ const a=await (await call('token',{grant_type:'authorization_code'})).json();
+ const b=await (await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).json();
+ assert.equal((await (await call('introspect',{token:b.access_token})).json()).active,true);
+ assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).status,400);
+ for(const t of [a.access_token,b.access_token])assert.equal((await (await call('introspect',{token:t})).json()).active,false);
+ }finally{await p.dispose()}
+});
