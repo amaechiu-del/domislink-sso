@@ -46,3 +46,18 @@ test('local D1 rejects wrong subject, duplicate hash and replay; revocation wins
  if(rotated)assert.equal(await rotateFamily(db,{...a,generation:1,oldHash:'new',newHash:'next'}),false);
  }finally{await p.dispose();}
 });
+
+import {familyGateway} from './gateway-family-adapter.mjs';
+test('isolated gateway adapter hashes issuance, scopes rotation and revokes descendants',async()=>{
+ const p=await getPlatformProxy({configPath:'experimental/wrangler.family-test.jsonc',persist:false,remoteBindings:false,envFiles:[]});
+ try{
+ const DB=p.env.DB;for(const q of readFileSync(new URL('./token-family-schema.sql',import.meta.url),'utf8').split(';').filter(s=>s.trim()))await DB.prepare(q).run();
+ const env={DB,DEPLOYMENT_ENV:'local-family-experiment'},identity={clientId:'c',subject:'s'},old='a'.repeat(40),next='b'.repeat(40);
+ assert.throws(()=>familyGateway({...env,DEPLOYMENT_ENV:'production'},identity));
+ const g=familyGateway(env,identity);await g.issue('f',old);
+ assert.match((await DB.prepare('SELECT token_hash FROM experimental_family_tokens').first()).token_hash,/^[a-f0-9]{64}$/);
+ assert.equal(await familyGateway(env,{...identity,subject:'wrong'}).rotate('f',0,old,next),false);
+ assert.equal(await g.rotate('f',0,old,next),true);assert.equal(await g.rotate('f',0,old,'c'.repeat(40)),false);
+ assert.equal(await g.revoke('f'),true);assert.equal(await g.rotate('f',1,next,'d'.repeat(40)),false);
+ }finally{await p.dispose();}
+});
