@@ -895,7 +895,7 @@ async function handle(request, env) {
       const attempt=await env.DB.prepare("INSERT INTO sso_rate_limits(rate_key,window_started_at,hits,expires_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET hits=CASE WHEN window_started_at=excluded.window_started_at THEN hits+1 ELSE 1 END,window_started_at=excluded.window_started_at,expires_at=excluded.expires_at WHERE window_started_at<>excluded.window_started_at OR hits<60 RETURNING hits").bind("service-ip:"+await sha256(ip),start,end).first();
       if(!attempt)return reply({error:"temporarily_unavailable"},429);
       if(!/^[A-Za-z0-9_-]{43,128}$/.test(secret)||!clientId||clientId.length>128)return reply({error:"invalid_client"},401);
-      const principal=await env.DB.prepare("SELECT p.subject FROM sso_service_principals p JOIN sso_clients c ON c.client_id=p.client_id WHERE p.client_id=? AND p.secret_hash=? AND p.enabled=1 AND c.enabled=1").bind(clientId,await sha256(secret)).first();
+      const principal=await env.DB.prepare("SELECT p.subject FROM sso_service_principals p JOIN sso_clients c ON c.client_id=p.client_id WHERE p.client_id=? AND p.secret_hash=? AND p.enabled=1 AND c.enabled=1").bind(clientId,Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc2.encode(secret))),v=>v.toString(16).padStart(2,"0")).join("")).first();
       if(!principal)return reply({error:"invalid_client"},401);
       if(!audience||audience.length>128||!scope||scope.length>128)return reply({error:"invalid_scope"},400);
       const allowed=await env.DB.prepare("SELECT 1 AS allowed FROM sso_service_grants WHERE client_id=? AND audience=? AND scope=?").bind(clientId,audience,scope).first();
