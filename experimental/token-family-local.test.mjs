@@ -86,8 +86,17 @@ test('confidential client PKCE code race, wrong client and expiry',async()=>{
  await DB.prepare('INSERT INTO experimental_codes VALUES(?,?,?,?,?,?)').bind(await hexHash('code'),'c','subject',await challenge(v),redirect,new Date(Date.now()+60000).toISOString()).run();
  const handler=isolatedOAuth(env,localAuthenticator(env));const call=(path,body,id='c',pw=secret)=>handler(new Request('https://local.test/oauth/'+path,{method:'POST',headers:{authorization:'Basic '+btoa(id+':'+pw)},body:new URLSearchParams(body)}));
  const grant={grant_type:'authorization_code',code:'code',code_verifier:v,redirect_uri:redirect};assert.equal((await call('token',grant,'c','bad')).status,401);assert.equal((await call('token',{...grant,code_verifier:'x'.repeat(43)})).status,400);assert.equal((await call('token',grant,'other')).status,400);
+ await DB.prepare("CREATE TRIGGER fail_issue BEFORE INSERT ON experimental_access_tokens BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+ await assert.rejects(()=>call('token',grant));assert.equal((await DB.prepare('SELECT count(*) n FROM experimental_codes').first()).n,1);
+ await DB.prepare('DROP TRIGGER fail_issue').run();
  const rs=await Promise.all([call('token',grant),call('token',grant)]);assert.equal(rs.filter(x=>x.status===200).length,1);const a=await rs.find(x=>x.status===200).json();
  assert.equal((await (await call('introspect',{token:a.access_token},'other')).json()).active,false);
+ assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token,scope:'services:write'})).status,400);
+ const wrong=isolatedOAuth(env,async()=>({clientId:'c',subject:'wrong'}));
+ assert.equal((await wrong(new Request('https://local.test/oauth/token',{method:'POST',body:new URLSearchParams({grant_type:'refresh_token',refresh_token:a.refresh_token})}))).status,400);
+ const race=await Promise.all([call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token}),call('revoke',{token:a.refresh_token})]);
+ assert.equal(race[1].status,200);assert.equal((await (await call('introspect',{token:a.access_token})).json()).active,false);
+ if(race[0].status===200){const successor=await race[0].json();assert.equal((await (await call('introspect',{token:successor.access_token})).json()).active,false);}
  await DB.prepare("UPDATE experimental_family_tokens SET expires_at='2000-01-01'").run();assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).status,400);assert.equal((await (await call('introspect',{token:a.access_token})).json()).active,false);
  }finally{await p.dispose()}
 });
