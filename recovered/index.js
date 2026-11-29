@@ -1,3 +1,5 @@
+import { rotateRefresh } from './refresh-rotation.mjs';
+import { registerRegistryClient, revokeSubjectClientTokens, registryRole } from './registry-admin.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
 var __freeze = Object.freeze;
@@ -786,6 +788,16 @@ __name(fetchCurrentUser, "fetchCurrentUser");
 async function handle(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+  if (path === "/admin/registry/register" || path === "/auth/registry/revoke") {
+    if (env.DEPLOYMENT_ENV !== "staging" || request.method !== "POST" || url.origin !== issuer(env) || request.headers.get("Origin") !== url.origin || request.headers.get("X-DomisLink-Intent") !== "registry") return json3({error:"forbidden"},403);
+    const actor = await sessionUser(request,env);
+    if (!actor) return json3({error:"unauthorized"},401);
+    try {
+      if (path === "/admin/registry/register") return json3(await registerRegistryClient(env,actor));
+      await revokeSubjectClientTokens(env,actor,env.REGISTRY_OIDC_CLIENT_ID);
+      return json3({ok:true});
+    } catch { return json3({error:"registry_operation_rejected"},403); }
+  }
   const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit});
   if(recovery)return recovery;
   const identityChannelResponse = await handleIdentityChannel(request, env, path);
@@ -898,6 +910,9 @@ async function handle(request, env) {
       if (!row) return json3({ error: "invalid_grant" }, 400);
       const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
       if (!user) return json3({ error: "invalid_grant" }, 400);
+      const registryClient = env.DEPLOYMENT_ENV === "staging" && clientId === env.REGISTRY_OIDC_CLIENT_ID;
+      const role = registryClient ? registryRole(user.id,env.REGISTRY_ACCESS_GRANTS) : null;
+      if (registryClient && !role) return json3({error:"access_denied"},403);
       const access = randomToken(32), refresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3), refreshExpiry = new Date(now.getTime() + REFRESH_SECONDS * 1e3);
       await env.DB.batch([
         env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(access), clientId, user.id, row.scope, accessExpiry.toISOString()),
@@ -905,24 +920,25 @@ async function handle(request, env) {
       ]);
       const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
       const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), nonce: row.nonce || void 0, email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
-      const apiToken = clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
-      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: apiToken ? 900 : ACCESS_SECONDS, refresh_token: refresh, id_token: token, scope: row.scope });
+      const apiToken = registryClient ? (role ? await idToken(env,{sub:user.id,aud:"domislink-central-services-registry",exp:Math.floor(now.getTime()/1000)+300,scope:role==="admin"?"services:read services:write":"services:read",roles:role==="admin"?["domislink:services:admin"]:[],jti:crypto.randomUUID()}) : null) : clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
+      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: registryClient ? 300 : apiToken ? 900 : ACCESS_SECONDS, refresh_token: refresh, id_token: token, scope: row.scope });
     }
     if (grant === "refresh_token") {
       const refresh = String(form.get("refresh_token") || "");
-      const row = await env.DB.prepare("UPDATE sso_refresh_tokens SET revoked_at=? WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>? RETURNING user_id,scope").bind((/* @__PURE__ */ new Date()).toISOString(), await sha256(refresh), clientId, (/* @__PURE__ */ new Date()).toISOString()).first();
+      const oldHash = await sha256(refresh);
+      const row = await env.DB.prepare("SELECT user_id,scope FROM sso_refresh_tokens WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>?").bind(oldHash,clientId,new Date().toISOString()).first();
       if (!row) return json3({ error: "invalid_grant" }, 400);
       const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
       if (!user) return json3({ error: "invalid_grant" }, 400);
+      const registryClient = env.DEPLOYMENT_ENV === "staging" && clientId === env.REGISTRY_OIDC_CLIENT_ID;
+      const role = registryClient ? registryRole(user.id,env.REGISTRY_ACCESS_GRANTS) : null;
+      if (registryClient && !role) return json3({error:"access_denied"},403);
       const access = randomToken(32), nextRefresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3);
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(access), clientId, user.id, row.scope, accessExpiry.toISOString()),
-        env.DB.prepare("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(nextRefresh), clientId, user.id, row.scope, new Date(now.getTime() + REFRESH_SECONDS * 1e3).toISOString())
-      ]);
+      if (!await rotateRefresh(env.DB,{oldHash,clientId,userId:user.id,scope:row.scope,nextHash:await sha256(nextRefresh),accessHash:await sha256(access),now:now.toISOString(),accessExpiry:accessExpiry.toISOString(),refreshExpiry:new Date(now.getTime()+REFRESH_SECONDS*1000).toISOString()})) return json3({error:"invalid_grant"},400);
       const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
       const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
-      const apiToken = clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
-      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: apiToken ? 900 : ACCESS_SECONDS, refresh_token: nextRefresh, id_token: token, scope: row.scope });
+      const apiToken = registryClient ? (role ? await idToken(env,{sub:user.id,aud:"domislink-central-services-registry",exp:Math.floor(now.getTime()/1000)+300,scope:role==="admin"?"services:read services:write":"services:read",roles:role==="admin"?["domislink:services:admin"]:[],jti:crypto.randomUUID()}) : null) : clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
+      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: registryClient ? 300 : apiToken ? 900 : ACCESS_SECONDS, refresh_token: nextRefresh, id_token: token, scope: row.scope });
     }
     return json3({ error: "unsupported_grant_type" }, 400);
   }
