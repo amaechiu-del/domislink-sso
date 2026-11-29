@@ -73,10 +73,16 @@ test('local OAuth replay invalidates all opaque access descendants',async()=>{
  const call=(path,body,auth='Basic '+btoa('c:'+secret))=>handler(new Request('https://local.test/oauth/'+path,{method:'POST',headers:{authorization:auth},body:new URLSearchParams(body)}));
  assert.equal((await call('token',{grant_type:'authorization_code'},'bad')).status,401);
  const a=await (await call('token',{grant_type:'authorization_code',code:'code',code_verifier:v,redirect_uri:redirect})).json();
+ const resource=new Request('https://local.test/v1/services',{headers:{authorization:'Bearer '+a.access_token}});
+ const introspect=async token=>{const response=await call('introspect',{token});if(!response.ok)throw Error('Introspection denied');return response.json()};
+ assert.equal(await requireRegistryRead(resource,introspect),true);
+ assert.equal(await requireRegistryRead(new Request(resource,{method:'POST'}),introspect),false);
+ assert.equal(await requireRegistryRead(new Request('https://local.test/v1/services',{headers:{authorization:'Bearer '+'0'.repeat(64)}}),introspect),false);
  const race=await Promise.all([call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token}),call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})]);
  assert.equal(race.filter(x=>x.status===200).length,1);const b=await race.find(x=>x.status===200).json();
  assert.equal((await (await call('introspect',{token:b.access_token})).json()).active,false);
  assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).status,400);
+ assert.equal(await requireRegistryRead(resource,introspect),false);
  for(const t of [a.access_token,b.access_token])assert.equal((await (await call('introspect',{token:t})).json()).active,false);
  }finally{await p.dispose()}
 });
@@ -104,3 +110,5 @@ test('confidential client PKCE code race, wrong client and expiry',async()=>{
  await DB.prepare("UPDATE experimental_family_tokens SET expires_at='2000-01-01'").run();assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).status,400);assert.equal((await (await call('introspect',{token:a.access_token})).json()).active,false);
  }finally{await p.dispose()}
 });
+
+import {requireRegistryRead} from './resource-guard.mjs';
