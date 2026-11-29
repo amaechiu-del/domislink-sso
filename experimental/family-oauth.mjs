@@ -9,7 +9,7 @@ export function isolatedOAuth(env,authenticate){
  if(request.method!=='POST')return reply({error:'invalid_request'},405);
  const path=new URL(request.url).pathname;
  if(!['/oauth/token','/oauth/revoke','/oauth/introspect'].includes(path))return reply({error:'not_found'},404);
- const identity=await authenticate(request);
+ const identity=await authenticate(request.clone());
  if(!identity?.clientId||!identity?.subject)return reply({error:'invalid_client'},401);
  const {clientId,subject}=identity;
  let f;try{f=await request.formData()}catch{return reply({error:'invalid_request'},400)}
@@ -18,14 +18,14 @@ export function isolatedOAuth(env,authenticate){
  // The authenticator must atomically consume the code and validate PKCE before returning this grant.
  if(identity.codeConsumed!==true)return reply({error:'invalid_grant'},400);
  const id=crypto.randomUUID(),refresh=token(),access=token();
- await db.batch([db.prepare('INSERT INTO experimental_token_families(id,client_id,subject) VALUES(?,?,?)').bind(id,clientId,subject),db.prepare('INSERT INTO experimental_family_tokens(token_hash,family_id,generation) VALUES(?,?,0)').bind(await hash(refresh),id),db.prepare('INSERT INTO experimental_access_tokens(token_hash,family_id,expires_at) VALUES(?,?,?)').bind(await hash(access),id,expiry)]);
+ await db.batch([db.prepare('INSERT INTO experimental_token_families(id,client_id,subject) VALUES(?,?,?)').bind(id,clientId,subject),db.prepare('INSERT INTO experimental_family_tokens(token_hash,family_id,generation,expires_at) VALUES(?,?,0,?)').bind(await hash(refresh),id,new Date(Date.now()+86400000).toISOString()),db.prepare('INSERT INTO experimental_access_tokens(token_hash,family_id,expires_at) VALUES(?,?,?)').bind(await hash(access),id,expiry)]);
  return reply({access_token:access,refresh_token:refresh,token_type:'Bearer',expires_in:300});
  }
  const raw=f.get(path==='/oauth/token'?'refresh_token':'token');
  if(typeof raw!=='string'||!raw)return reply({error:'invalid_request'},400);
  const h=await hash(raw);
  if(path==='/oauth/introspect'){
- const row=await db.prepare('SELECT a.token_hash FROM experimental_access_tokens a JOIN experimental_token_families f ON f.id=a.family_id WHERE a.token_hash=? AND f.client_id=? AND f.subject=? AND f.revoked_at IS NULL AND a.expires_at>?').bind(h,clientId,subject,now).first();
+ const row=await db.prepare('SELECT a.token_hash FROM experimental_access_tokens a JOIN experimental_token_families f ON f.id=a.family_id WHERE a.token_hash=? AND f.client_id=? AND f.subject=? AND f.revoked_at IS NULL AND a.expires_at>? AND EXISTS(SELECT 1 FROM experimental_family_tokens t WHERE t.family_id=f.id AND t.revoked_at IS NULL AND t.expires_at>?)').bind(h,clientId,subject,now,now).first();
  return reply({active:!!row});
  }
  if(path==='/oauth/revoke'){
@@ -37,9 +37,9 @@ export function isolatedOAuth(env,authenticate){
  const refresh=token(),access=token(),next=await hash(refresh);
  const result=await db.batch([
  db.prepare('UPDATE experimental_token_families SET revoked_at=? WHERE id=? AND client_id=? AND subject=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM experimental_family_tokens WHERE token_hash=? AND revoked_at IS NOT NULL)').bind(now,row.family_id,clientId,subject,h),
- db.prepare('UPDATE experimental_token_families SET generation=generation+1 WHERE id=? AND client_id=? AND subject=? AND generation=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM experimental_family_tokens WHERE token_hash=? AND revoked_at IS NULL)').bind(row.family_id,clientId,subject,row.generation,h),
+ db.prepare('UPDATE experimental_token_families SET generation=generation+1 WHERE id=? AND client_id=? AND subject=? AND generation=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM experimental_family_tokens WHERE token_hash=? AND revoked_at IS NULL AND expires_at>?)').bind(row.family_id,clientId,subject,row.generation,h,now),
  db.prepare('UPDATE experimental_family_tokens SET revoked_at=? WHERE token_hash=? AND changes()=1').bind(now,h),
- db.prepare('INSERT INTO experimental_family_tokens(token_hash,family_id,generation) SELECT ?,?,? WHERE changes()=1').bind(next,row.family_id,row.generation+1),
+ db.prepare('INSERT INTO experimental_family_tokens(token_hash,family_id,generation,expires_at) SELECT ?,?,?,? WHERE changes()=1').bind(next,row.family_id,row.generation+1,new Date(Date.now()+86400000).toISOString()),
  db.prepare('INSERT INTO experimental_access_tokens(token_hash,family_id,expires_at) SELECT ?,?,? WHERE changes()=1').bind(await hash(access),row.family_id,expiry)]);
  if(result[4].meta.changes!==1)return reply({error:'invalid_grant'},400);
  return reply({access_token:access,refresh_token:refresh,token_type:'Bearer',expires_in:300});
