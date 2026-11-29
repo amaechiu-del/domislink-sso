@@ -1,0 +1,34 @@
+name: Import reviewed lockfile
+on:
+  push:
+    branches: [feature/e04-reproducible-dependencies]
+    paths: [.github/workflows/import-reviewed-lock.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Retrieve exact reviewed artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 46231074296 -n reviewed-candidate-package-lock -D reviewed-lock
+          echo '222fa932da298c6f716a821a599e6fa145a8dc51abba1c1684b16e1109242bed  reviewed-lock/package-lock.json' | sha256sum -c -
+          cp reviewed-lock/package-lock.json package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run db:local:verify
+      - run: npm run build
+      - name: Commit reviewed lock only
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --force package-lock.json
+          git commit -m 'build: pin reviewed dependency lockfile'
+          git push origin HEAD:feature/e04-reproducible-dependencies
