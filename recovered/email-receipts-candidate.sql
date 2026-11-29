@@ -19,3 +19,11 @@ CREATE VIEW central_email_interrupted AS
 CREATE VIEW central_email_health AS
  SELECT client_id,day_utc,status,COUNT(*) AS request_count
  FROM central_email_requests GROUP BY client_id,day_utc,status;
+
+CREATE TRIGGER central_email_accept_requires_receipt BEFORE UPDATE OF status ON central_email_requests
+WHEN NEW.status='accepted'
+BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM central_email_receipts WHERE event_id=NEW.event_id) THEN RAISE(ABORT,'email_receipt_required') END;
+END;
+CREATE TRIGGER central_email_receipt_immutable_update BEFORE UPDATE ON central_email_receipts BEGIN SELECT RAISE(ABORT,'email_receipt_immutable'); END;
+CREATE TRIGGER central_email_receipt_immutable_delete BEFORE DELETE ON central_email_receipts BEGIN SELECT RAISE(ABORT,'email_receipt_immutable'); END;
