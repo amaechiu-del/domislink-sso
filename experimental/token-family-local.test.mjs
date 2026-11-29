@@ -76,3 +76,18 @@ test('local OAuth replay invalidates all opaque access descendants',async()=>{
  for(const t of [a.access_token,b.access_token])assert.equal((await (await call('introspect',{token:t})).json()).active,false);
  }finally{await p.dispose()}
 });
+
+import {localAuthenticator,hexHash,challenge} from './family-auth.mjs';
+test('confidential client PKCE code race, wrong client and expiry',async()=>{
+ const p=await getPlatformProxy({configPath:'experimental/wrangler.family-test.jsonc',persist:false,remoteBindings:false,envFiles:[]});try{
+ const DB=p.env.DB;for(const file of ['token-family-schema.sql','family-oauth-schema.sql'])for(const q of readFileSync(new URL(file,import.meta.url),'utf8').split(';').filter(s=>s.trim()))await DB.prepare(q).run();
+ const env={DB,DEPLOYMENT_ENV:'local-family-experiment'},secret='s'.repeat(40),v='v'.repeat(43),redirect='https://local.test/callback';
+ for(const id of ['c','other'])await DB.prepare('INSERT INTO experimental_clients VALUES(?,?,?,1)').bind(id,await hexHash(secret),'subject').run();
+ await DB.prepare('INSERT INTO experimental_codes VALUES(?,?,?,?,?,?)').bind(await hexHash('code'),'c','subject',await challenge(v),redirect,new Date(Date.now()+60000).toISOString()).run();
+ const handler=isolatedOAuth(env,localAuthenticator(env));const call=(path,body,id='c',pw=secret)=>handler(new Request('https://local.test/oauth/'+path,{method:'POST',headers:{authorization:'Basic '+btoa(id+':'+pw)},body:new URLSearchParams(body)}));
+ const grant={grant_type:'authorization_code',code:'code',code_verifier:v,redirect_uri:redirect};assert.equal((await call('token',grant,'c','bad')).status,401);assert.equal((await call('token',{...grant,code_verifier:'x'.repeat(43)})).status,400);assert.equal((await call('token',grant,'other')).status,400);
+ const rs=await Promise.all([call('token',grant),call('token',grant)]);assert.equal(rs.filter(x=>x.status===200).length,1);const a=await rs.find(x=>x.status===200).json();
+ assert.equal((await (await call('introspect',{token:a.access_token},'other')).json()).active,false);
+ await DB.prepare("UPDATE experimental_family_tokens SET expires_at='2000-01-01'").run();assert.equal((await call('token',{grant_type:'refresh_token',refresh_token:a.refresh_token})).status,400);assert.equal((await (await call('introspect',{token:a.access_token})).json()).active,false);
+ }finally{await p.dispose()}
+});
