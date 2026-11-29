@@ -4,3 +4,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Offline machine credentials
+service-*.secret
+service-*.sql
