@@ -20,9 +20,13 @@ test('machine grant signs scoped tokens and rejects unauthorized credentials and
  const res=await request();assert.equal(res.status,200);const body=await res.json();
  const [h,p,s]=body.access_token.split('.');
  assert.equal(verify('RSA-SHA256',Buffer.from(h+'.'+p),publicKey,Buffer.from(s,'base64url')),true);
+ const tampered=Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(p,'base64url')),scope:'admin'})).toString('base64url');
+ assert.equal(verify('RSA-SHA256',Buffer.from(h+'.'+tampered),publicKey,Buffer.from(s,'base64url')),false);
  const claims=JSON.parse(Buffer.from(p,'base64url'));assert.equal(claims.exp-claims.iat,300);assert.equal(claims.aud,'pay');assert.equal(claims.sub,'service:test');assert.equal(claims.scope,'pay:lifecycle');assert.equal(body.refresh_token,undefined);
  for(let i=1;i<20;i++)assert.equal((await request()).status,200);
  assert.equal((await request()).status,429);
  assert.equal(db.prepare('SELECT count(*) AS n FROM sso_service_issuance').get().n,20);
+ db.exec("UPDATE sso_service_principals SET enabled=0 WHERE client_id='test-client'");
+ assert.equal((await request()).status,401);
  }finally{db.close();}
 });
