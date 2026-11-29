@@ -895,6 +895,10 @@ async function handle(request, env) {
       if(!audience||audience.length>128||!scope||scope.length>128)return reply({error:"invalid_scope"},400);
       const allowed=await env.DB.prepare("SELECT 1 AS allowed FROM sso_service_grants WHERE client_id=? AND audience=? AND scope=?").bind(clientId,audience,scope).first();
       if(!allowed)return reply({error:"invalid_scope"},400);
+      const windowStart=new Date(Math.floor(Date.now()/60000)*60000).toISOString();
+      const windowEnd=new Date(Date.parse(windowStart)+60000).toISOString();
+      const limit=await env.DB.prepare("INSERT INTO sso_rate_limits(rate_key,window_started_at,hits,expires_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET hits=CASE WHEN window_started_at=excluded.window_started_at THEN hits+1 ELSE 1 END,window_started_at=excluded.window_started_at,expires_at=excluded.expires_at WHERE window_started_at<>excluded.window_started_at OR hits<20 RETURNING hits").bind("service-token:"+clientId,windowStart,windowEnd).first();
+      if(!limit)return reply({error:"temporarily_unavailable"},429);
       const now=Math.floor(Date.now()/1000),jti=crypto.randomUUID();
       const token=await idToken(env,{sub:principal.subject,aud:audience,client_id:clientId,scope,token_use:"service",nbf:now,exp:now+300,jti});
       await env.DB.prepare("INSERT INTO sso_service_issuance(jti,client_id,audience,scope,issued_at) VALUES(?,?,?,?,?)").bind(jti,clientId,audience,scope,now).run();
