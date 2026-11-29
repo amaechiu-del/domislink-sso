@@ -21,10 +21,10 @@ export function isolatedOAuth(env,authenticate){
  const now=new Date().toISOString(),expiry=new Date(Date.now()+300000).toISOString();
  if(path==='/oauth/token'&&f.get('grant_type')==='authorization_code'){
  // The authenticator must atomically consume the code and validate PKCE before returning this grant.
- if(!identity.grant&&identity.codeConsumed!==true)return reply({error:'invalid_grant'},400);
+ if(!identity.grant)return reply({error:'invalid_grant'},400);
  const id=crypto.randomUUID(),refresh=token(),access=token();
  const grant=identity.grant;
- const statements=grant?[db.prepare('DELETE FROM experimental_codes WHERE code_hash=? AND client_id=? AND subject=? AND challenge=? AND redirect_uri=? AND expires_at>?').bind(grant.codeHash,clientId,subject,grant.challenge,grant.redirect,now),db.prepare('INSERT INTO experimental_token_families(id,client_id,subject) SELECT ?,?,? WHERE changes()=1').bind(id,clientId,subject)]:[db.prepare('INSERT INTO experimental_token_families(id,client_id,subject) VALUES(?,?,?)').bind(id,clientId,subject)];
+ const statements=[db.prepare('DELETE FROM experimental_codes WHERE code_hash=? AND client_id=? AND subject=? AND challenge=? AND redirect_uri=? AND expires_at>?').bind(grant.codeHash,clientId,subject,grant.challenge,grant.redirect,now),db.prepare('INSERT INTO experimental_token_families(id,client_id,subject) SELECT ?,?,? WHERE changes()=1').bind(id,clientId,subject)];
  const issued=await db.batch([...statements,db.prepare('INSERT INTO experimental_family_tokens(token_hash,family_id,generation,expires_at) SELECT ?,?,0,? WHERE changes()=1').bind(await hash(refresh),id,new Date(Date.now()+86400000).toISOString()),db.prepare('INSERT INTO experimental_access_tokens(token_hash,family_id,expires_at) SELECT ?,?,? WHERE changes()=1').bind(await hash(access),id,expiry)]);
  if(issued.at(-1).meta.changes!==1)return reply({error:'invalid_grant'},400);
  return reply({access_token:access,refresh_token:refresh,token_type:'Bearer',expires_in:300,scope:'services:read',audience:'urn:domislink:registry:local'});
