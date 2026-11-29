@@ -10,7 +10,7 @@ function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  db.exec(readFileSync(new URL('./email-webhook-candidate.sql',import.meta.url),'utf8'));
  const DB={prepare(sql){return {bind(...args){return {async run(){return {meta:{changes:Number(db.prepare(sql).run(...args).changes)}}},async first(){return db.prepare(sql).get(...args)}}}}}};
- const env={DB,RESEND_WEBHOOK_SECRET:'whsec_'+key.toString('base64')};
+ const env={DB,EMAIL_WEBHOOK_FINGERPRINT_SECRET:'test-only-fingerprint-secret-32-bytes',RESEND_WEBHOOK_SECRET:'whsec_'+key.toString('base64')};
  function send(payload=body,ts=now,actual=payload){const id='msg_test';const sig=createHmac('sha256',key).update(id+'.'+ts+'.'+payload).digest('base64');return ingestEmailWebhook(env,new Headers({'svix-id':id,'svix-timestamp':String(ts),'svix-signature':'v1,'+sig}),actual,now);}
  return {db,send,count:()=>db.prepare('SELECT COUNT(*) n FROM central_email_webhook_events').get().n};
 }
@@ -21,3 +21,5 @@ test('tampered body rejected',async t=>{const f=fixture(t);await assert.rejects(
 test('expired timestamp rejected',async t=>{const f=fixture(t);await assert.rejects(f.send(body,now-301),/webhook_envelope_invalid/);assert.equal(f.count(),0);});
 test('future timestamp rejected',async t=>{const f=fixture(t);await assert.rejects(f.send(body,now+301),/webhook_envelope_invalid/);assert.equal(f.count(),0);});
 test('database failure propagates without success',async t=>{const f=fixture(t);f.db.exec("CREATE TRIGGER fail_insert BEFORE INSERT ON central_email_webhook_events BEGIN SELECT RAISE(ABORT,'test_failure'); END;");await assert.rejects(f.send(),/test_failure/);assert.equal(f.count(),0);});
+
+test('same metadata but changed signed payload rejected',async t=>{const f=fixture(t);await f.send();await assert.rejects(f.send(body.replace('private@example.test','changed@example.test')),/webhook_replay_conflict/);assert.equal(f.count(),1);});
