@@ -23,6 +23,11 @@ export async function reserveAndSubmit(env,identity,request,policy,render,fetche
  let result;
  try {result=await submitEmail(env,{recipient:r.recipient,subject:message.subject,text:message.text,event_id:row.event_id},fetcher);}
  catch {result={status:'uncertain'};}
- await env.DB.prepare("UPDATE central_email_requests SET status=? WHERE event_id=? AND status='submitting'").bind(result.status,row.event_id).run();
+ if(result.status==='accepted') {
+  if(typeof result.provider_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.provider_id))throw Error('email_invalid_provider_receipt');
+  await env.DB.prepare('INSERT INTO central_email_receipts(event_id,provider_id) VALUES(?,?)').bind(row.event_id,result.provider_id).run();
+ } else {
+  await env.DB.prepare("UPDATE central_email_requests SET status='uncertain' WHERE event_id=? AND status='submitting'").bind(row.event_id).run();
+ }
  return {event_id:row.event_id,status:result.status};
 }
