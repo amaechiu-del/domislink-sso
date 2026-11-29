@@ -1,3 +1,4 @@
+import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
 var __freeze = Object.freeze;
@@ -811,11 +812,11 @@ async function handle(request, env) {
     jwks_uri: issuer(env) + "/oauth/jwks",
     revocation_endpoint: issuer(env) + "/oauth/revoke",
     response_types_supported: ["code"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
+    grant_types_supported: ["authorization_code", "refresh_token", ...(env.PAY_SERVICE_TOKENS_ENABLED === "true" ? ["client_credentials"] : [])],
     subject_types_supported: ["public"],
     id_token_signing_alg_values_supported: ["RS256"],
     scopes_supported: ["openid", "profile", "email", "phone"],
-    token_endpoint_auth_methods_supported: ["none"],
+    token_endpoint_auth_methods_supported: ["none", ...(env.PAY_SERVICE_TOKENS_ENABLED === "true" ? ["client_secret_post"] : [])],
     code_challenge_methods_supported: ["S256"]
   });
   if (path === "/oauth/jwks") {
@@ -886,6 +887,10 @@ async function handle(request, env) {
   }
   if (path === "/oauth/token" && request.method === "POST") {
     const form = await request.formData(), grant = String(form.get("grant_type") || ""), clientId = String(form.get("client_id") || "");
+    if (grant === "client_credentials") {
+      const result = await issuePayServiceToken(env, form, claims => idToken(env, claims));
+      return new Response(JSON.stringify(result.body), {status:result.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store","Pragma":"no-cache"}});
+    }
     if (grant === "authorization_code") {
       const code = String(form.get("code") || ""), redirectUri = String(form.get("redirect_uri") || ""), verifier = String(form.get("code_verifier") || "");
       if (!code || !verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json3({ error: "invalid_grant" }, 400);
