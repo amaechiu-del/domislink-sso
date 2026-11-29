@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Miniflare } from 'miniflare';
+import { getPlatformProxy } from 'wrangler';
+import { fileURLToPath } from 'node:url';
 import {readFileSync} from 'node:fs';
 import {rotateRefresh} from '../recovered/refresh-rotation.mjs';
 import {revokeSubjectClientTokens} from '../recovered/registry-admin.mjs';
 import worker from '../recovered/index.js';
 test('local D1: HTTP registration, audit rollback and rotation/revocation ordering',async()=>{
- const mf=new Miniflare({workers:[{name:'registry-local-test',modules:true,script:'export default {fetch(){return new Response("ok")}}',d1Databases:['DB']}]});
+ const mf=await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.local.jsonc',import.meta.url)),persist:false,remoteBindings:false,envFiles:[]});
  try {
- const db=await mf.getD1Database('DB');
+ const db=mf.env.DB;
  for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql']){
  const sql=readFileSync(new URL('../migrations/'+p,import.meta.url),'utf8').replace(/^--.*$/gm,'');
  for(const stmt of sql.split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(stmt).run();
