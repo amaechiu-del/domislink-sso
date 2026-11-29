@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS sso_registry_registration_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, actor_subject TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL);
