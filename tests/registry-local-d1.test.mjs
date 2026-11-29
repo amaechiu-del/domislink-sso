@@ -6,7 +6,7 @@ import {rotateRefresh} from '../recovered/refresh-rotation.mjs';
 import {revokeSubjectClientTokens} from '../recovered/registry-admin.mjs';
 import worker from '../recovered/index.js';
 test('local D1: HTTP registration, audit rollback and rotation/revocation ordering',async()=>{
- const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response("ok")}}',d1Databases:['DB']});
+ const mf=new Miniflare({workers:[{name:'registry-local-test',modules:true,script:'export default {fetch(){return new Response("ok")}}',d1Databases:['DB']}]});
  try {
  const db=await mf.getD1Database('DB');
  for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql']){
