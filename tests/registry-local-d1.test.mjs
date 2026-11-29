@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {readFileSync} from 'node:fs';
 import {rotateRefresh} from '../recovered/refresh-rotation.mjs';
 import {revokeSubjectClientTokens} from '../recovered/registry-admin.mjs';
+import { sha256, randomToken } from '../security.ts';
 import worker from '../recovered/index.js';
 test('local D1: HTTP registration, audit rollback and rotation/revocation ordering',async()=>{
  const mf=await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.local.jsonc',import.meta.url)),persist:false,remoteBindings:false,envFiles:[]});
@@ -15,8 +16,8 @@ test('local D1: HTTP registration, audit rollback and rotation/revocation orderi
  for(const stmt of sql.split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(stmt).run();
  }
  await db.prepare("INSERT INTO users(id,email,full_name) VALUES('alice','alice@example.test','Alice')").run();
- const token='test-session-token',hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex');
- await db.prepare("INSERT INTO sso_sessions VALUES('session',?,'alice','2026','2099')").bind(hash).run();
+ const token=randomToken(32),hash=await sha256(token);
+ await db.prepare("INSERT INTO sso_sessions VALUES('session',?,'alice','2026-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z')").bind(hash).run();
  const origin='https://domislink-sso-registry-staging.example.workers.dev';
  const env={DB:db,DEPLOYMENT_ENV:'staging',SSO_ISSUER:origin,REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin"}'};
  const call=()=>worker.fetch(new Request(origin+'/admin/registry/register',{method:'POST',headers:{Origin:origin,'X-DomisLink-Intent':'registry',Cookie:'dl_sso_session='+token}}),env);
