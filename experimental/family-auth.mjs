@@ -14,7 +14,7 @@ export function localAuthenticator(env){
  if(f.get('grant_type')!=='authorization_code')return {clientId,subject:row.subject};
  const code=f.get('code'),verifier=f.get('code_verifier'),redirect=f.get('redirect_uri');
  if(typeof code!=='string'||typeof verifier!=='string'||! /^[A-Za-z0-9._~-]{43,128}$/.test(verifier)||typeof redirect!=='string')return {clientId,subject:row.subject,codeConsumed:false};
- const consumed=await env.DB.prepare('DELETE FROM experimental_codes WHERE code_hash=? AND client_id=? AND subject=? AND challenge=? AND redirect_uri=? AND expires_at>? RETURNING subject').bind(await hexHash(code),clientId,row.subject,await challenge(verifier),redirect,new Date().toISOString()).first();
- return {clientId,subject:row.subject,codeConsumed:!!consumed};
+ const consumed=await env.DB.prepare('SELECT code_hash FROM experimental_codes WHERE code_hash=? AND client_id=? AND subject=? AND challenge=? AND redirect_uri=? AND expires_at>? ').bind(await hexHash(code),clientId,row.subject,await challenge(verifier),redirect,new Date().toISOString()).first();
+ return {clientId,subject:row.subject,codeConsumed:false,grant:consumed?{codeHash:await hexHash(code),challenge:await challenge(verifier),redirect}:null};
  };
 }
