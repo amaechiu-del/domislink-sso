@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {registryRole,registerRegistryClient,revokeSubjectClientTokens} from '../recovered/registry-admin.mjs';
+test('gateway registration and revocation authorization',async()=>{
+ const sql=new DatabaseSync(':memory:',{enableForeignKeyConstraints:false});
+ for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql'])sql.exec(readFileSync(new URL('../migrations/'+p,import.meta.url),'utf8'));
+ const db={prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args),execute:()=>sql.prepare(q).run(...args)})}),batch:async statements=>{sql.exec('BEGIN');try{for(const s of statements)s.execute();sql.exec('COMMIT');}catch(e){sql.exec('ROLLBACK');throw e;}}};
+ const env={DB:db,DEPLOYMENT_ENV:'staging',REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin","bob":"reader"}'};
+ assert.equal(registryRole('toString',env.REGISTRY_ACCESS_GRANTS),null);
+ assert.equal(registryRole('bob',env.REGISTRY_ACCESS_GRANTS),'reader');
+ await assert.rejects(registerRegistryClient(env,{id:'bob'}));
+ await assert.rejects(registerRegistryClient(env,{id:'unknown'}));
+ await assert.rejects(registerRegistryClient({...env,DEPLOYMENT_ENV:'production'},{id:'alice'}));
+ await registerRegistryClient(env,{id:'alice'});await registerRegistryClient(env,{id:'alice'});
+ assert.equal(sql.prepare('SELECT count(*) n FROM sso_registry_registration_audit').get().n,1);
+ sql.exec("UPDATE sso_clients SET enabled=0");
+ await assert.rejects(registerRegistryClient(env,{id:'alice'}));
+ assert.equal(sql.prepare('SELECT count(*) n FROM sso_registry_registration_audit').get().n,1);
+ sql.exec("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES('a','dl_registry','alice','openid','2099'),('b','dl_registry','bob','openid','2099')");
+ await assert.rejects(revokeSubjectClientTokens(env,{id:'alice'},'other'));
+ await revokeSubjectClientTokens(env,{id:'alice'},'dl_registry');
+ assert.ok(sql.prepare("SELECT revoked_at FROM sso_refresh_tokens WHERE token_hash='a'").get().revoked_at);
+ assert.equal(sql.prepare("SELECT revoked_at FROM sso_refresh_tokens WHERE token_hash='b'").get().revoked_at,null);
+ sql.close();
+});
