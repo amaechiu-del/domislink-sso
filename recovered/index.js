@@ -889,6 +889,11 @@ async function handle(request, env) {
     if (grant === "client_credentials") {
       const secret=String(form.get("client_secret")||""), audience=String(form.get("audience")||""), scope=String(form.get("scope")||"");
       const reply=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store","Pragma":"no-cache"}});
+      const ip=request.headers.get("CF-Connecting-IP")||"unknown";
+      const start=new Date(Math.floor(Date.now()/60000)*60000).toISOString();
+      const end=new Date(Date.parse(start)+60000).toISOString();
+      const attempt=await env.DB.prepare("INSERT INTO sso_rate_limits(rate_key,window_started_at,hits,expires_at) VALUES(?,?,1,?) ON CONFLICT(rate_key) DO UPDATE SET hits=CASE WHEN window_started_at=excluded.window_started_at THEN hits+1 ELSE 1 END,window_started_at=excluded.window_started_at,expires_at=excluded.expires_at WHERE window_started_at<>excluded.window_started_at OR hits<60 RETURNING hits").bind("service-ip:"+await sha256(ip),start,end).first();
+      if(!attempt)return reply({error:"temporarily_unavailable"},429);
       if(!/^[A-Za-z0-9_-]{43,128}$/.test(secret)||!clientId||clientId.length>128)return reply({error:"invalid_client"},401);
       const principal=await env.DB.prepare("SELECT p.subject FROM sso_service_principals p JOIN sso_clients c ON c.client_id=p.client_id WHERE p.client_id=? AND p.secret_hash=? AND p.enabled=1 AND c.enabled=1").bind(clientId,await sha256(secret)).first();
       if(!principal)return reply({error:"invalid_client"},401);
