@@ -16,3 +16,8 @@ test('family rotation and revocation are scoped and monotonic',async()=>{
  assert.equal((await revokeFamily(db,args)).id,'f');
  }finally{sql.close();}
 });
+
+import {requireRegistryRead} from './resource-guard.mjs';
+import {test as resourceTest} from 'node:test';
+import strict from 'node:assert/strict';
+resourceTest('resource denies wrong audience scope method and unavailable introspection',async()=>{const req=new Request('https://local.test/v1/services',{headers:{authorization:'Bearer '+'a'.repeat(64)}}),valid={active:true,aud:'urn:domislink:registry:local',scope:'services:read'};strict.equal(await requireRegistryRead(req,async()=>valid),true);for(const v of [{aud:'other'},{scope:'services:write'},{active:false}])strict.equal(await requireRegistryRead(req,async()=>({...valid,...v})),false);strict.equal(await requireRegistryRead(req,async()=>{throw Error('offline')}),false);strict.equal(await requireRegistryRead(new Request(req,{method:'POST'}),async()=>valid),false);});
