@@ -30,5 +30,7 @@ export async function reserveAndSubmit(env,identity,request,policy,render,fetche
  } else {
   await env.DB.prepare("UPDATE central_email_requests SET status='uncertain' WHERE event_id=? AND status='submitting'").bind(row.event_id).run();
  }
- return {event_id:row.event_id,status:result.status};
+ const durable=await env.DB.prepare('SELECT status FROM central_email_requests WHERE event_id=?').bind(row.event_id).first();
+ if(!durable||!['accepted','uncertain'].includes(durable.status))throw Error('email_receipt_state_invalid');
+ return {event_id:row.event_id,status:durable.status};
 }
