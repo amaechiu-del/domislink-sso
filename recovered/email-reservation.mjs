@@ -25,7 +25,8 @@ export async function reserveAndSubmit(env,identity,request,policy,render,fetche
  catch {result={status:'uncertain'};}
  if(result.status==='accepted') {
   if(typeof result.provider_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.provider_id))throw Error('email_invalid_provider_receipt');
-  await env.DB.prepare('INSERT INTO central_email_receipts(event_id,provider_id) VALUES(?,?)').bind(row.event_id,result.provider_id).run();
+  // A signed webhook may have recorded the same receipt before the HTTP response.
+  await env.DB.prepare("INSERT INTO central_email_receipts(event_id,provider_id) SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM central_email_receipts WHERE event_id=? AND provider_id=?)").bind(row.event_id,result.provider_id,row.event_id,result.provider_id).run();
  } else {
   await env.DB.prepare("UPDATE central_email_requests SET status='uncertain' WHERE event_id=? AND status='submitting'").bind(row.event_id).run();
  }
