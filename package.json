@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "node -e \"require('node:fs').mkdirSync('.wrangler', { recursive: true })\" && wrangler types --config wrangler.local.jsonc --include-env=false .wrangler/runtime.d.ts && tsc --noEmit",
     "build": "wrangler deploy --dry-run --config wrangler.jsonc",
     "deploy": "wrangler deploy --config wrangler.jsonc",
     "test": "node --test tests/*.test.mjs",

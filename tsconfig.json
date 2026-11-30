@@ -13,6 +13,7 @@
     "strict": false
   },
   "include": [
+    ".wrangler/runtime.d.ts",
     "**/*.ts"
   ]
 }
