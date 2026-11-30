@@ -1,6 +1,8 @@
 import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
+import { reserveAndSubmit } from "./email-reservation.mjs";
+import { handleResendWebhook } from "./email-provider-events.mjs";
 var __freeze = Object.freeze;
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -30,7 +32,25 @@ function otpCode() {
   return String(bytes[0] % 1e6).padStart(6, "0");
 }
 __name(otpCode, "otpCode");
-async function sendEmailOtp(env, email, code) {
+async function sendEmailOtp(env, email, code, challengeId) {
+  if (env.CENTRAL_EMAIL_DELIVERY_ENABLED === "true") {
+    try {
+      const identity = { token_use: "service", client_id: "sso", scope: "email:send" };
+      const policy = { client_id: "sso", enabled: true, templates: ["verification-code"],
+        daily_limit: Number(env.CENTRAL_EMAIL_SSO_DAILY_LIMIT),
+        recipient_limit: Number(env.CENTRAL_EMAIL_SSO_RECIPIENT_DAILY_LIMIT) };
+      const result = await reserveAndSubmit(env, identity,
+        { template: "verification-code", recipient: email, idempotency_key: challengeId }, policy, () => ({
+          subject: "Your DomisLink verification code",
+          text: `Your DomisLink verification code is ${code}. It expires in 10 minutes. If you did not request this code, ignore this email.`
+        }));
+      if (result.status === "accepted") return;
+      if (result.status === "uncertain") return "uncertain";
+    } catch {
+      // The candidate path exposes a generic response rather than underlying D1/provider errors.
+    }
+    throw new Error("Unable to send verification code.");
+  }
   if (!env.RESEND_API_KEY) throw new Error("Email verification is not configured yet.");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
@@ -141,8 +161,12 @@ async function startOtp(request, env, channel) {
   const code = otpCode(), id = crypto.randomUUID(), expires = new Date(now.getTime() + EMAIL_OTP_MINUTES * 6e4).toISOString();
   await env.DB.prepare("INSERT INTO sso_verification_challenges(id,channel,purpose,destination_hash,ip_hash,code_hash,attempts,created_at,expires_at) VALUES(?,?, 'signin',?,?,?,0,?,?)").bind(id, channel, destinationHash, ipHash, await sha256(id + "." + code), nowIso, expires).run();
   try {
-    if (channel === "email") await sendEmailOtp(env, destination, code);
-    else await sendPhoneOtp(env, destination, code);
+    if (channel === "email") {
+      const delivery = await sendEmailOtp(env, destination, code, id);
+      // A verified provider event can follow a timed-out send. Keep the code
+      // usable through its original expiry without reporting acceptance now.
+      if (delivery === "uncertain") return json({ error: "Unable to confirm email submission." }, 503);
+    } else await sendPhoneOtp(env, destination, code);
   } catch (error) {
     await env.DB.prepare("UPDATE sso_verification_challenges SET consumed_at=? WHERE id=?").bind(nowIso, id).run();
     return json({ error: error instanceof Error ? error.message : "Unable to send verification code." }, 503);
@@ -784,10 +808,11 @@ async function fetchCurrentUser(request, env) {
   return { id: row.id, email: row.email_verified_at ? row.email : void 0, phone: verifiedPhone?.phone_e164, fullName: row.full_name, clientId: row.client_id, scope: row.scope };
 }
 __name(fetchCurrentUser, "fetchCurrentUser");
-async function handle(request, env) {
+async function handle(request, env, ctx) {
   const url = new URL(request.url), path = url.pathname;
+  if (path === "/webhooks/email/resend") return handleResendWebhook(request, env);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
-  const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit});
+  const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit,defer:ctx?(delivery)=>ctx.waitUntil(delivery):undefined});
   if(recovery)return recovery;
   const identityChannelResponse = await handleIdentityChannel(request, env, path);
   if (identityChannelResponse) return identityChannelResponse;
@@ -1055,8 +1080,8 @@ async function handle(request, env) {
 }
 __name(handle, "handle");
 var index_default = {
-  async fetch(request, env) {
-    const response = await handle(request, env);
+  async fetch(request, env, ctx) {
+    const response = await handle(request, env, ctx);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
     for (const [key, value] of Object.entries(cors)) headers.set(key, value);

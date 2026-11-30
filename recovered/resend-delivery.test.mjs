@@ -6,9 +6,11 @@ const message={recipient:'user@example.test',subject:'Notice',text:'Test',event_
 test('fixed endpoint, sender and retry key',async()=>{
  const result=await submitEmail(env,message,async(url,options)=>{
  assert.equal(url,'https://api.resend.com/emails');
- assert.equal(options.redirect,'error');
+ assert.equal(options.redirect,'manual');
  assert.equal(options.headers['Idempotency-Key'],'domislink-email/'+message.event_id);
- assert.equal(JSON.parse(options.body).from,'DomisLink <no-reply@domislink.com>');
+ const body=JSON.parse(options.body);
+ assert.equal(body.from,'DomisLink <no-reply@domislink.com>');
+ assert.deepEqual(body.tags,[{name:'domislink_event_id',value:message.event_id}]);
  return Response.json({id:message.event_id});
  });
  // Assertions inside fetch are caught by adapter, so acceptance also proves them.

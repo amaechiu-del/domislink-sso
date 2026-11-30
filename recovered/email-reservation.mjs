@@ -18,16 +18,22 @@ export async function reserveAndSubmit(env,identity,request,policy,render,fetche
  await env.DB.prepare('INSERT INTO central_email_requests(event_id,client_id,retry_key,fingerprint,recipient_digest,day_utc,application_limit,recipient_limit) VALUES(?,?,?,?,?,?,?,?)').bind(id,r.client_id,r.idempotency_key,fingerprint,recipient,day,r.daily_limit,policy.recipient_limit).run();
  const row=await env.DB.prepare('SELECT event_id,status,fingerprint FROM central_email_requests WHERE client_id=? AND retry_key=?').bind(r.client_id,r.idempotency_key).first();
  if(!row||row.fingerprint!==fingerprint)throw Error('email_reservation_conflict');
- const claim=await env.DB.prepare("UPDATE central_email_requests SET status='submitting' WHERE event_id=? AND status='reserved'").bind(row.event_id).run();
- if(claim.meta?.changes!==1)return {event_id:row.event_id,status:'already_reserved'};
+ const claim=await env.DB.prepare("UPDATE central_email_requests SET status='submitting' WHERE event_id=? AND status='reserved' RETURNING event_id").bind(row.event_id).first();
+ if(!claim)return {event_id:row.event_id,status:'already_reserved'};
  let result;
  try {result=await submitEmail(env,{recipient:r.recipient,subject:message.subject,text:message.text,event_id:row.event_id},fetcher);}
  catch {result={status:'uncertain'};}
  if(result.status==='accepted') {
   if(typeof result.provider_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.provider_id))throw Error('email_invalid_provider_receipt');
-  await env.DB.prepare('INSERT INTO central_email_receipts(event_id,provider_id) VALUES(?,?)').bind(row.event_id,result.provider_id).run();
+  await env.DB.prepare('INSERT INTO central_email_receipts(event_id,provider_id) VALUES(?,?) ON CONFLICT(event_id) DO NOTHING').bind(row.event_id,result.provider_id).run();
+  const receipt=await env.DB.prepare('SELECT provider_id FROM central_email_receipts WHERE event_id=?').bind(row.event_id).first();
+  if(receipt?.provider_id!==result.provider_id)throw Error('email_provider_receipt_conflict');
  } else {
-  await env.DB.prepare("UPDATE central_email_requests SET status='uncertain' WHERE event_id=? AND status='submitting'").bind(row.event_id).run();
+  const update=await env.DB.prepare("UPDATE central_email_requests SET status='uncertain' WHERE event_id=? AND status='submitting' RETURNING event_id").bind(row.event_id).first();
+  if(!update){
+   const current=await env.DB.prepare('SELECT status FROM central_email_requests WHERE event_id=?').bind(row.event_id).first();
+   if(current?.status==='accepted')return {event_id:row.event_id,status:'accepted'};
+  }
  }
  return {event_id:row.event_id,status:result.status};
 }
