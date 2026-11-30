@@ -16,7 +16,8 @@ export async function submitEmail(env, message, fetcher = fetch) {
       headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',
         'Idempotency-Key':'domislink-email/'+message.event_id},
       body:JSON.stringify({from:'DomisLink <no-reply@domislink.com>',
-        to:[message.recipient],subject:message.subject,text:message.text})
+        to:[message.recipient],subject:message.subject,text:message.text,
+        tags:[{name:'domislink_event_id',value:message.event_id}]})
     });
     if (!response.ok) return {status:'uncertain',http_status:response.status};
     const body = await response.json();
