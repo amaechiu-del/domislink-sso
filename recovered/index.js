@@ -1,3 +1,4 @@
+import {emailMonitoringService} from './email-monitoring-service.mjs';
 import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
@@ -1056,6 +1057,8 @@ async function handle(request, env) {
 __name(handle, "handle");
 var index_default = {
   async fetch(request, env) {
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/email/health' || path === '/v1/email/delivery') return emailMonitoringService(request, env);
     const response = await handle(request, env);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
