@@ -1,7 +1,7 @@
 name: SSO migration validation
 on:
   push:
-    branches: [main]
+    branches: [main, review/global-rapid-sso]
   pull_request:
 permissions:
   contents: read
@@ -17,3 +17,8 @@ jobs:
       - run: npm run test
       - run: npm run db:local:verify
       - run: npm run build
+      - name: Verify Phase 2 review runtime
+        if: github.ref == 'refs/heads/review/global-rapid-sso'
+        run: |
+          npm run check
+          node --test recovered/*.test.mjs
