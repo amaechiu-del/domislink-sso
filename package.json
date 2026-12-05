@@ -5,8 +5,8 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "wrangler deploy --dry-run --config wrangler.jsonc",
-    "deploy": "wrangler deploy --config wrangler.jsonc",
-    "test": "node --test tests/*.test.mjs",
+    "build:staging": "node scripts/check-staging-config.mjs && wrangler deploy --dry-run --config wrangler.staging.jsonc --env staging",
+    "test": "node --test --test-concurrency=2 \"tests/*.test.mjs\" \"recovered/*.test.mjs\" \"experimental/*.test.mjs\"",
     "db:local:verify": "node scripts/check-local-d1.mjs"
   },
   "dependencies": {

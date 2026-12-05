@@ -7,7 +7,7 @@ test('gateway registration and revocation authorization',async()=>{
  const sql=new DatabaseSync(':memory:',{enableForeignKeyConstraints:false});
  for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql'])sql.exec(readFileSync(new URL('../migrations/'+p,import.meta.url),'utf8'));
  const db={prepare:q=>({bind:(...args)=>({first:async()=>sql.prepare(q).get(...args),execute:()=>sql.prepare(q).run(...args)})}),batch:async statements=>{sql.exec('BEGIN');try{for(const s of statements)s.execute();sql.exec('COMMIT');}catch(e){sql.exec('ROLLBACK');throw e;}}};
- const env={DB:db,DEPLOYMENT_ENV:'staging',REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin","bob":"reader"}'};
+ const env={DB:db,DEPLOYMENT_ENV:'staging',SSO_ISSUER:'https://domislink-sso-registry-staging.example.workers.dev',REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin","bob":"reader"}'};
  assert.equal(registryRole('toString',env.REGISTRY_ACCESS_GRANTS),null);
  assert.equal(registryRole('bob',env.REGISTRY_ACCESS_GRANTS),'reader');
  await assert.rejects(registerRegistryClient(env,{id:'bob'}));

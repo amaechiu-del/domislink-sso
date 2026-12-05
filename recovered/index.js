@@ -1,7 +1,13 @@
-import { rotateRefresh } from './refresh-rotation.mjs';
-import { registerRegistryClient, revokeSubjectClientTokens, registryRole } from './registry-admin.mjs';
+import { issueServiceGrant, serviceGrantsEnabled } from "./service-principals.mjs";
+import { authenticateTokenClient, hashClientSecret, registerConfidentialClient, revokeConfidentialClient, rotateConfidentialClient } from "../confidential-client.mjs";
+import { handleRunner } from "../runner-http.mjs";
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
+import { reserveAndSubmit } from "./email-reservation.mjs";
+import { handleResendWebhook } from "./email-provider-events.mjs";
+import { emailMonitoringService } from "./email-monitoring-service.mjs";
+import { activeCredential, revokeRefreshFamily, rotateRefresh } from "./refresh-rotation.mjs";
+import { registerRegistryClient, registryRole, registryStagingContract, revokeSubjectClientTokens } from "./registry-admin.mjs";
 var __freeze = Object.freeze;
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -31,7 +37,25 @@ function otpCode() {
   return String(bytes[0] % 1e6).padStart(6, "0");
 }
 __name(otpCode, "otpCode");
-async function sendEmailOtp(env, email, code) {
+async function sendEmailOtp(env, email, code, challengeId) {
+  if (env.CENTRAL_EMAIL_DELIVERY_ENABLED === "true") {
+    try {
+      const identity = { token_use: "service", client_id: "sso", scope: "email:send" };
+      const policy = { client_id: "sso", enabled: true, templates: ["verification-code"],
+        daily_limit: Number(env.CENTRAL_EMAIL_SSO_DAILY_LIMIT),
+        recipient_limit: Number(env.CENTRAL_EMAIL_SSO_RECIPIENT_DAILY_LIMIT) };
+      const result = await reserveAndSubmit(env, identity,
+        { template: "verification-code", recipient: email, idempotency_key: challengeId }, policy, () => ({
+          subject: "Your DomisLink verification code",
+          text: `Your DomisLink verification code is ${code}. It expires in 10 minutes. If you did not request this code, ignore this email.`
+        }));
+      if (result.status === "accepted") return;
+      if (result.status === "uncertain") return "uncertain";
+    } catch {
+      // The candidate path exposes a generic response rather than underlying D1/provider errors.
+    }
+    throw new Error("Unable to send verification code.");
+  }
   if (!env.RESEND_API_KEY) throw new Error("Email verification is not configured yet.");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
@@ -121,6 +145,9 @@ async function createOrFindUser(env, channel, destination, fullName) {
 }
 __name(createOrFindUser, "createOrFindUser");
 async function startOtp(request, env, channel) {
+  if (isStaging(env) && env.STAGING_OTP_DELIVERY_ENABLED !== "true") {
+    return json({ error: "Staging OTP delivery is disabled." }, 503);
+  }
   const body = await request.json().catch(() => ({}));
   const emailInput = typeof body?.email === "string" ? body.email : "";
   const phoneInput = typeof body?.phone === "string" ? body.phone : "";
@@ -142,8 +169,12 @@ async function startOtp(request, env, channel) {
   const code = otpCode(), id = crypto.randomUUID(), expires = new Date(now.getTime() + EMAIL_OTP_MINUTES * 6e4).toISOString();
   await env.DB.prepare("INSERT INTO sso_verification_challenges(id,channel,purpose,destination_hash,ip_hash,code_hash,attempts,created_at,expires_at) VALUES(?,?, 'signin',?,?,?,0,?,?)").bind(id, channel, destinationHash, ipHash, await sha256(id + "." + code), nowIso, expires).run();
   try {
-    if (channel === "email") await sendEmailOtp(env, destination, code);
-    else await sendPhoneOtp(env, destination, code);
+    if (channel === "email") {
+      const delivery = await sendEmailOtp(env, destination, code, id);
+      // A verified provider event can follow a timed-out send. Keep the code
+      // usable through its original expiry without reporting acceptance now.
+      if (delivery === "uncertain") return json({ error: "Unable to confirm email submission." }, 503);
+    } else await sendPhoneOtp(env, destination, code);
   } catch (error) {
     await env.DB.prepare("UPDATE sso_verification_challenges SET consumed_at=? WHERE id=?").bind(nowIso, id).run();
     return json({ error: error instanceof Error ? error.message : "Unable to send verification code." }, 503);
@@ -252,15 +283,21 @@ function isDomisLinkOrigin(origin) {
   }
 }
 __name(isDomisLinkOrigin, "isDomisLinkOrigin");
-function trustedOrigin(request) {
-  return isDomisLinkOrigin(request.headers.get("Origin") || "");
+function isStaging(env) {
+  return env.APP_ENV === "staging" || env.DEPLOYMENT_ENV === "staging" ||
+    env.WORKER === "domislink-sso-confidential-staging" || env.WORKER === "domislink-sso-registry-staging";
+}
+function trustedOrigin(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  if (isStaging(env)) return origin === env.SSO_ISSUER && origin === "https://" + env.WEBAUTHN_RP_ID;
+  return isDomisLinkOrigin(origin);
 }
 __name(trustedOrigin, "trustedOrigin");
-function parseClientData(raw, expectedType, challenge, request) {
+function parseClientData(raw, expectedType, challenge, request, env) {
   const bytes = fromB64url(raw);
   const client = JSON.parse(new TextDecoder().decode(bytes));
   const requestOrigin = request.headers.get("Origin") || "";
-  if (client.type !== expectedType || client.challenge !== challenge || !isDomisLinkOrigin(client.origin || "") || client.origin !== requestOrigin || client.crossOrigin === true) {
+  if (client.type !== expectedType || client.challenge !== challenge || !trustedOrigin(request, env) || client.origin !== requestOrigin || client.crossOrigin === true) {
     throw new Error("WebAuthn client data validation failed.");
   }
   return bytes;
@@ -408,7 +445,7 @@ async function registerVerify(request, env) {
   try {
     const clientData = JSON.parse(new TextDecoder().decode(fromB64url(body.response.clientDataJSON)));
     if (!clientData.challenge) throw new Error("Missing registration challenge.");
-    parseClientData(body.response.clientDataJSON, "webauthn.create", clientData.challenge, request);
+    parseClientData(body.response.clientDataJSON, "webauthn.create", clientData.challenge, request, env);
     const challenge = await consumeChallenge(env, clientData.challenge, user.id, "registration");
     if (!challenge) throw new Error("Registration challenge expired or already used.");
     const attestation = decodeCbor(fromB64url(body.response.attestationObject)).value;
@@ -446,7 +483,7 @@ async function authenticationVerify(request, env) {
     const challengeHash = await sha256(clientData.challenge), now = (/* @__PURE__ */ new Date()).toISOString();
     const challengeRow = await env.DB.prepare("SELECT user_id FROM sso_webauthn_challenges WHERE challenge_hash=? AND purpose='authentication' AND used_at IS NULL AND expires_at>?").bind(challengeHash, now).first();
     if (!challengeRow) throw new Error("Passkey sign-in challenge expired or invalid.");
-    parseClientData(body.response.clientDataJSON, "webauthn.get", clientData.challenge, request);
+    parseClientData(body.response.clientDataJSON, "webauthn.get", clientData.challenge, request, env);
     const credentialId = b64url(fromB64url(body.rawId));
     const passkey = await env.DB.prepare("SELECT credential_id,user_id,public_key_json,algorithm,sign_count FROM sso_passkeys WHERE credential_id=? LIMIT 1").bind(credentialId).first();
     if (!passkey || challengeRow.user_id && challengeRow.user_id !== passkey.user_id) throw new Error("This passkey is not registered to a valid DomisLink identity.");
@@ -492,7 +529,7 @@ async function deletePasskey(request, env) {
 }
 __name(deletePasskey, "deletePasskey");
 async function handlePasskey(request, env, path) {
-  if ((path.startsWith("/auth/passkeys/") || path === "/auth/passkeys" && request.method === "DELETE") && !trustedOrigin(request)) return json2({ error: "trusted_origin_required" }, 403);
+  if ((path.startsWith("/auth/passkeys/") || path === "/auth/passkeys" && request.method === "DELETE") && !trustedOrigin(request, env)) return json2({ error: "trusted_origin_required" }, 403);
   if (path === "/auth/passkeys/register/options" && request.method === "POST") return registerOptions(request, env);
   if (path === "/auth/passkeys/register/verify" && request.method === "POST") return registerVerify(request, env);
   if (path === "/auth/passkeys/authenticate/options" && request.method === "POST") return authenticationOptions(request, env);
@@ -687,7 +724,9 @@ __name(authorizedTenant, "authorizedTenant");
 function allowedOrigin(request, env) {
   const origin = request.headers.get("Origin");
   if (!origin) return null;
-  const allowed = (env.SSO_ALLOWED_ORIGINS || "https://church.domislink.com").split(",").map((v) => v.trim()).filter(Boolean);
+  const staging = isStaging(env);
+  const allowed = (env.SSO_ALLOWED_ORIGINS || (staging ? "" : "https://church.domislink.com")).split(",").map((v) => v.trim()).filter(Boolean);
+  if (staging) return origin === env.SSO_ISSUER || allowed.includes(origin) ? origin : null;
   if (allowed.includes(origin)) return origin;
   try {
     const parsed = new URL(origin);
@@ -779,26 +818,36 @@ __name(handleWhatsAppWebhook, "handleWhatsAppWebhook");
 async function fetchCurrentUser(request, env) {
   const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!token) return null;
-  const row = await env.DB.prepare("SELECT u.id,u.email,u.full_name,u.email_verified_at,u.phone,t.client_id,t.scope FROM sso_access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active' LIMIT 1").bind(await sha256(token), (/* @__PURE__ */ new Date()).toISOString()).first();
+  const row = await env.DB.prepare("SELECT u.id,u.email,u.full_name,u.email_verified_at,u.phone,t.client_id,t.scope FROM sso_access_tokens t JOIN users u ON u.id=t.user_id JOIN sso_clients c ON c.client_id=t.client_id AND c.enabled=1 WHERE t.token_hash=? AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active' LIMIT 1").bind(await sha256(token), new Date().toISOString()).first();
   if (!row) return null;
   const verifiedPhone = row.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(row.id, row.phone).first() : null;
   return { id: row.id, email: row.email_verified_at ? row.email : void 0, phone: verifiedPhone?.phone_e164, fullName: row.full_name, clientId: row.client_id, scope: row.scope };
 }
 __name(fetchCurrentUser, "fetchCurrentUser");
-async function handle(request, env) {
+async function handle(request, env, ctx) {
   const url = new URL(request.url), path = url.pathname;
+  if (path === "/webhooks/email/resend") return handleResendWebhook(request, env);
+  if (path === "/v1/email/health" || path === "/v1/email/delivery") return emailMonitoringService(request, env);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+  const runnerResponse = await handleRunner(request, env, claims => idToken(env, claims));
+  if (runnerResponse) return runnerResponse;
   if (path === "/admin/registry/register" || path === "/auth/registry/revoke") {
-    if (env.DEPLOYMENT_ENV !== "staging" || request.method !== "POST" || url.origin !== issuer(env) || request.headers.get("Origin") !== url.origin || request.headers.get("X-DomisLink-Intent") !== "registry") return json3({error:"forbidden"},403);
-    const actor = await sessionUser(request,env);
-    if (!actor) return json3({error:"unauthorized"},401);
+    const contract = registryStagingContract(env);
+    if (!contract || request.method !== "POST" || url.origin !== issuer(env) ||
+        request.headers.get("Origin") !== url.origin || request.headers.get("X-DomisLink-Intent") !== "registry") {
+      return json3({ error: "forbidden" }, 403);
+    }
+    const actor = await sessionUser(request, env);
+    if (!actor) return json3({ error: "unauthorized" }, 401);
     try {
-      if (path === "/admin/registry/register") return json3(await registerRegistryClient(env,actor));
-      await revokeSubjectClientTokens(env,actor,env.REGISTRY_OIDC_CLIENT_ID);
-      return json3({ok:true});
-    } catch { return json3({error:"registry_operation_rejected"},403); }
+      if (path === "/admin/registry/register") return json3(await registerRegistryClient(env, actor));
+      await revokeSubjectClientTokens(env, actor, contract.clientId);
+      return json3({ ok: true });
+    } catch {
+      return json3({ error: "registry_operation_rejected" }, 403);
+    }
   }
-  const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit});
+  const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit,defer:ctx?(delivery)=>ctx.waitUntil(delivery):undefined,deliveryEnabled:!isStaging(env)||env.STAGING_OTP_DELIVERY_ENABLED==="true"});
   if(recovery)return recovery;
   const identityChannelResponse = await handleIdentityChannel(request, env, path);
   if (identityChannelResponse) return identityChannelResponse;
@@ -823,11 +872,12 @@ async function handle(request, env) {
     jwks_uri: issuer(env) + "/oauth/jwks",
     revocation_endpoint: issuer(env) + "/oauth/revoke",
     response_types_supported: ["code"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
+    grant_types_supported: ["authorization_code", "refresh_token", ...(serviceGrantsEnabled(env) ? ["client_credentials"] : [])],
     subject_types_supported: ["public"],
     id_token_signing_alg_values_supported: ["RS256"],
     scopes_supported: ["openid", "profile", "email", "phone"],
-    token_endpoint_auth_methods_supported: ["none"],
+    token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+    revocation_endpoint_auth_methods_supported: ["none", "client_secret_post"],
     code_challenge_methods_supported: ["S256"]
   });
   if (path === "/oauth/jwks") {
@@ -897,62 +947,125 @@ async function handle(request, env) {
     return new Response(null, { status: 302, headers: { Location: target.toString(), "Cache-Control": "no-store" } });
   }
   if (path === "/oauth/token" && request.method === "POST") {
-    const form = await request.formData(), grant = String(form.get("grant_type") || ""), clientId = String(form.get("client_id") || "");
-    if (grant === "authorization_code") {
-      const code = String(form.get("code") || ""), redirectUri = String(form.get("redirect_uri") || ""), verifier = String(form.get("code_verifier") || "");
-      if (!code || !verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json3({ error: "invalid_grant" }, 400);
-      const codeHash = await sha256(code);
-      const candidate = await env.DB.prepare("SELECT user_id,nonce,scope,code_challenge FROM sso_authorization_codes WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>?").bind(codeHash, clientId, redirectUri, (/* @__PURE__ */ new Date()).toISOString()).first();
-      if (!candidate) return json3({ error: "invalid_grant" }, 400);
+    let form;
+    try { form = await request.formData(); } catch { return json3({error: "invalid_request"}, 400); }
+    const grant = String(form.get("grant_type") || ""), clientId = String(form.get("client_id") || "");
+    if (grant === "client_credentials") {
+      const result = await issueServiceGrant(env, request, form, claims => idToken(env, claims));
+      return new Response(JSON.stringify(result.body), {status:result.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store","Pragma":"no-cache"}});
+    }
+    if (grant !== "authorization_code" && grant !== "refresh_token") {
+      return json3({ error: "unsupported_grant_type" }, 400);
+    }
+    if (["grant_type", "client_id", "client_secret", "code", "redirect_uri", "code_verifier", "refresh_token"].some(name => form.getAll(name).length > 1)) {
+      return json3({ error: "invalid_request" }, 400);
+    }
+    if (!await authenticateTokenClient(env.DB, form)) return json3({ error: "invalid_client" }, 401);
+    const credentialHash = form.has("client_secret") ? await hashClientSecret(form.get("client_secret")) : null;
+    const registryClient = clientId === env.REGISTRY_OIDC_CLIENT_ID;
+    if (registryClient && (!registryStagingContract(env) || url.origin !== issuer(env))) {
+      return json3({ error: "invalid_grant" }, 400);
+    }
+
+    const now = new Date();
+    const refreshGrant = grant === "refresh_token";
+    const supplied = String(form.get(refreshGrant ? "refresh_token" : "code") || "");
+    if (!supplied) return json3({ error: "invalid_grant" }, 400);
+    const suppliedHash = await sha256(supplied);
+    let row;
+    let redirectUri;
+    if (refreshGrant) {
+      row = await env.DB.prepare("SELECT user_id,scope FROM sso_refresh_tokens WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>?").bind(suppliedHash, clientId, now.toISOString()).first();
+    } else {
+      redirectUri = String(form.get("redirect_uri") || "");
+      const verifier = String(form.get("code_verifier") || "");
+      if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json3({ error: "invalid_grant" }, 400);
+      row = await env.DB.prepare("SELECT user_id,nonce,scope,code_challenge FROM sso_authorization_codes WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>?").bind(suppliedHash, clientId, redirectUri, now.toISOString()).first();
       const verifierHash = b64url2(new Uint8Array(await crypto.subtle.digest("SHA-256", enc2.encode(verifier))));
-      if (verifierHash !== candidate.code_challenge) return json3({ error: "invalid_grant" }, 400);
-      const row = await env.DB.prepare("UPDATE sso_authorization_codes SET used_at=? WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>? RETURNING user_id,nonce,scope").bind((/* @__PURE__ */ new Date()).toISOString(), codeHash, clientId, redirectUri, (/* @__PURE__ */ new Date()).toISOString()).first();
-      if (!row) return json3({ error: "invalid_grant" }, 400);
-      const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
-      if (!user) return json3({ error: "invalid_grant" }, 400);
-      const registryClient = env.DEPLOYMENT_ENV === "staging" && clientId === env.REGISTRY_OIDC_CLIENT_ID;
-      const role = registryClient ? registryRole(user.id,env.REGISTRY_ACCESS_GRANTS) : null;
-      if (registryClient && !role) return json3({error:"access_denied"},403);
-      const access = randomToken(32), refresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3), refreshExpiry = new Date(now.getTime() + REFRESH_SECONDS * 1e3);
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(access), clientId, user.id, row.scope, accessExpiry.toISOString()),
-        env.DB.prepare("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(refresh), clientId, user.id, row.scope, refreshExpiry.toISOString())
-      ]);
-      const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
-      const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), nonce: row.nonce || void 0, email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
-      const apiToken = registryClient ? (role ? await idToken(env,{sub:user.id,aud:"domislink-central-services-registry",exp:Math.floor(now.getTime()/1000)+300,scope:role==="admin"?"services:read services:write":"services:read",roles:role==="admin"?["domislink:services:admin"]:[],jti:crypto.randomUUID()}) : null) : clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
-      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: registryClient ? 300 : apiToken ? 900 : ACCESS_SECONDS, refresh_token: refresh, id_token: token, scope: row.scope });
+      if (!row || verifierHash !== row.code_challenge) return json3({ error: "invalid_grant" }, 400);
     }
-    if (grant === "refresh_token") {
-      const refresh = String(form.get("refresh_token") || "");
-      const oldHash = await sha256(refresh);
-      const row = await env.DB.prepare("SELECT user_id,scope FROM sso_refresh_tokens WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>?").bind(oldHash,clientId,new Date().toISOString()).first();
-      if (!row) return json3({ error: "invalid_grant" }, 400);
-      const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
-      if (!user) return json3({ error: "invalid_grant" }, 400);
-      const registryClient = env.DEPLOYMENT_ENV === "staging" && clientId === env.REGISTRY_OIDC_CLIENT_ID;
-      const role = registryClient ? registryRole(user.id,env.REGISTRY_ACCESS_GRANTS) : null;
-      if (registryClient && !role) return json3({error:"access_denied"},403);
-      const access = randomToken(32), nextRefresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3);
-      if (!await rotateRefresh(env.DB,{oldHash,clientId,userId:user.id,scope:row.scope,nextHash:await sha256(nextRefresh),accessHash:await sha256(access),now:now.toISOString(),accessExpiry:accessExpiry.toISOString(),refreshExpiry:new Date(now.getTime()+REFRESH_SECONDS*1000).toISOString()})) return json3({error:"invalid_grant"},400);
-      const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
-      const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
-      const apiToken = registryClient ? (role ? await idToken(env,{sub:user.id,aud:"domislink-central-services-registry",exp:Math.floor(now.getTime()/1000)+300,scope:role==="admin"?"services:read services:write":"services:read",roles:role==="admin"?["domislink:services:admin"]:[],jti:crypto.randomUUID()}) : null) : clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
-      return json3({ access_token: apiToken || access, token_type: "Bearer", expires_in: registryClient ? 300 : apiToken ? 900 : ACCESS_SECONDS, refresh_token: nextRefresh, id_token: token, scope: row.scope });
+    if (!row) {
+      if (refreshGrant) await revokeRefreshFamily(env.DB, {tokenHash: suppliedHash, clientId, credentialHash, now: now.toISOString(), replayOnly: true});
+      return json3({ error: "invalid_grant" }, 400);
     }
-    return json3({ error: "unsupported_grant_type" }, 400);
+
+    const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
+    if (!user) return json3({ error: "invalid_grant" }, 400);
+    const role = registryClient ? registryRole(user.id, env.REGISTRY_ACCESS_GRANTS) : null;
+    if (registryClient && !role) return json3({ error: "access_denied" }, 403);
+
+    const access = randomToken(32), refresh = randomToken(48);
+    const accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3);
+    const refreshExpiry = new Date(now.getTime() + REFRESH_SECONDS * 1e3);
+    let token, apiToken;
+    try {
+      const scopes = row.scope.split(" ");
+      const phoneVerified = scopes.includes("phone") && user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
+      token = await idToken(env, {
+        sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3),
+        nonce: row.nonce || void 0,
+        email: scopes.includes("email") && user.email_verified_at ? user.email : void 0,
+        email_verified: scopes.includes("email") ? Boolean(user.email_verified_at) : void 0,
+        phone_number: phoneVerified ? user.phone : void 0,
+        phone_number_verified: scopes.includes("phone") ? Boolean(phoneVerified) : void 0,
+        name: scopes.includes("profile") ? user.full_name : void 0
+      });
+      apiToken = registryClient ? await idToken(env, {
+        sub: user.id, aud: "domislink-central-services-registry", exp: Math.floor(now.getTime() / 1e3) + 300,
+        scope: role === "admin" ? "services:read services:write" : "services:read",
+        roles: role === "admin" ? ["domislink:services:admin"] : [], jti: crypto.randomUUID()
+      }) : clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : null;
+    } catch {
+      return json3({ error: "temporarily_unavailable" }, 503);
+    }
+
+    // Sign first so a signing failure cannot consume a code or a refresh token.
+    // D1 claims the grant and persists both tokens in one transaction.
+    const accessHash = await sha256(access), nextHash = await sha256(refresh);
+    const claimedAt = new Date().toISOString();
+    try {
+      if (refreshGrant) {
+        if (!await rotateRefresh(env.DB, {
+          oldHash: suppliedHash, clientId, userId: user.id, scope: row.scope, nextHash, accessHash,
+          now: claimedAt, accessExpiry: accessExpiry.toISOString(), refreshExpiry: refreshExpiry.toISOString(), credentialHash
+        })) {
+          await revokeRefreshFamily(env.DB, {tokenHash: suppliedHash, clientId, credentialHash, now: claimedAt, replayOnly: true});
+          return json3({ error: "invalid_grant" }, 400);
+        }
+      } else {
+        const familyId = crypto.randomUUID();
+        const result = await env.DB.batch([
+          env.DB.prepare(`UPDATE sso_authorization_codes SET used_at=?
+            WHERE code_hash=? AND client_id=? AND redirect_uri=? AND user_id=? AND scope=? AND code_challenge=?
+              AND used_at IS NULL AND expires_at>? AND EXISTS(SELECT 1 FROM users WHERE id=? AND status='active')
+              AND ${activeCredential} RETURNING code_hash`)
+            .bind(claimedAt, suppliedHash, clientId, redirectUri, user.id, row.scope, row.code_challenge, claimedAt, user.id, clientId, credentialHash),
+          env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at,family_id) SELECT ?,?,?,?,?,? WHERE changes()=1").bind(accessHash, clientId, user.id, row.scope, accessExpiry.toISOString(), familyId),
+          env.DB.prepare("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at,family_id) SELECT ?,?,?,?,?,? WHERE changes()=1").bind(nextHash, clientId, user.id, row.scope, refreshExpiry.toISOString(), familyId)
+        ]);
+        if (!result[0]?.results?.length) return json3({ error: "invalid_grant" }, 400);
+      }
+    } catch {
+      return json3({ error: "temporarily_unavailable" }, 503);
+    }
+    return json3({
+      access_token: apiToken || access, token_type: "Bearer",
+      expires_in: registryClient ? 300 : apiToken ? 900 : ACCESS_SECONDS,
+      refresh_token: refresh, id_token: token, scope: row.scope
+    });
   }
   if (path === "/oauth/userinfo" && request.method === "GET") {
     const user = await fetchCurrentUser(request, env);
     return user ? json3({ sub: user.id, aud: user.clientId, ...user.scope.split(" ").includes("email") && user.email ? { email: user.email, email_verified: true } : {}, ...user.scope.split(" ").includes("phone") && user.phone ? { phone_number: user.phone, phone_number_verified: true } : {}, ...user.scope.split(" ").includes("profile") ? { name: user.fullName } : {} }) : json3({ error: "invalid_token" }, 401);
   }
   if (path === "/oauth/revoke" && request.method === "POST") {
-    const form = await request.formData(), token = String(form.get("token") || ""), clientId = String(form.get("client_id") || ""), hash = await sha256(token), now = (/* @__PURE__ */ new Date()).toISOString();
+    let form;
+    try { form = await request.formData(); } catch { return json3({error: "invalid_request"}, 400); }
+    const token = String(form.get("token") || ""), clientId = String(form.get("client_id") || ""), hash = await sha256(token), now = new Date().toISOString();
     if (!token || !clientId) return json3({ error: "invalid_request" }, 400);
-    await env.DB.batch([
-      env.DB.prepare("UPDATE sso_access_tokens SET revoked_at=? WHERE token_hash=? AND client_id=? AND revoked_at IS NULL").bind(now, hash, clientId),
-      env.DB.prepare("UPDATE sso_refresh_tokens SET revoked_at=? WHERE token_hash=? AND client_id=? AND revoked_at IS NULL").bind(now, hash, clientId)
-    ]);
+    if (!await authenticateTokenClient(env.DB, form)) return json3({ error: "invalid_client" }, 401);
+    const credentialHash = form.has("client_secret") ? await hashClientSecret(form.get("client_secret")) : null;
+    await revokeRefreshFamily(env.DB, {tokenHash: hash, clientId, credentialHash, now});
     return json3({ ok: true });
   }
   if (path === "/admin/tenants" && request.method === "POST") {
@@ -970,20 +1083,54 @@ async function handle(request, env) {
     await env.DB.prepare("INSERT INTO platform_tenant_memberships(id,tenant_id,user_id,role,status,created_at,updated_at) VALUES(?,?,?,'owner','active',?,?) ON CONFLICT(tenant_id,user_id) DO UPDATE SET role='owner',status='active',updated_at=excluded.updated_at").bind(crypto.randomUUID(), tenant.id, owner.id, now, now).run();
     return json3({ tenant_id: tenant.id, product_key: productKey, resource_id: resourceId, display_name: displayName }, 201);
   }
-  if (path.startsWith("/admin/clients") && request.method === "POST") {
+  const clientCredentialAction = /^\/admin\/clients\/(dl_[A-Za-z0-9_-]{20,128})\/(rotate|revoke)$/.exec(path);
+  if (clientCredentialAction && request.method === "POST") {
+    const supplied = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+    if (!env.SSO_ADMIN_API_KEY || supplied !== env.SSO_ADMIN_API_KEY) return json3({ error: "unauthorized" }, 401);
+    const [, clientId, action] = clientCredentialAction;
+    try {
+      if (action === "revoke") return json3({ok: await revokeConfidentialClient(env.DB, clientId)});
+      const row = await env.DB.prepare("SELECT secret_hash FROM sso_confidential_clients WHERE client_id=?").bind(clientId).first();
+      if (!row) return json3({error: "invalid_client"}, 404);
+      const result = await rotateConfidentialClient(env.DB, {clientId, previousHash: row.secret_hash});
+      return json3(result, 200, {"Cache-Control": "no-store", "Pragma": "no-cache"});
+    } catch {
+      return json3({error: "credential_operation_failed"}, 409);
+    }
+  }
+  if (path === "/admin/clients" && request.method === "POST") {
     const supplied = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
     if (!env.SSO_ADMIN_API_KEY || supplied !== env.SSO_ADMIN_API_KEY) return json3({ error: "unauthorized" }, 401);
     const body = await request.json();
-    const name = body.client_name?.trim(), redirects = body.redirect_uris;
+    const clientId = "dl_" + randomToken(24);
+    if (body?.token_endpoint_auth_method === "client_secret_post") {
+      try {
+        const result = await registerConfidentialClient(env.DB, {
+          clientId, name: body.client_name, redirects: body.redirect_uris, scopes: body.allowed_scopes,
+          now: new Date().toISOString()
+        });
+        return json3(result, 201, {"Cache-Control": "no-store"});
+      } catch {
+        return json3({error: "client_registration_failed"}, 400);
+      }
+    }
+    if (body?.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== "none") {
+      return json3({error: "invalid_client_registration"}, 400);
+    }
+    const name = typeof body?.client_name === "string" ? body.client_name.trim() : "", redirects = body?.redirect_uris;
     if (!name || !Array.isArray(redirects) || redirects.length < 1 || redirects.length > 20 || redirects.some((uri) => {
       try {
         const u = new URL(uri);
-        return u.protocol !== "https:" && u.hostname !== "localhost";
+        return Boolean(u.username || u.password || u.hash ||
+          (u.protocol !== "https:" && !(u.protocol === "http:" && u.hostname === "localhost")));
       } catch {
         return true;
       }
     })) return json3({ error: "invalid_client_registration" }, 400);
-    const clientId = "dl_" + randomToken(24), scopes = (body.allowed_scopes || ["openid", "profile", "email", "phone"]).filter((s) => ["openid", "profile", "email", "phone"].includes(s));
+    const scopes = body.allowed_scopes ?? ["openid", "profile", "email", "phone"];
+    if (!Array.isArray(scopes) || !scopes.includes("openid") ||
+        scopes.some(scope => !["openid", "profile", "email", "phone"].includes(scope)) ||
+        new Set(scopes).size !== scopes.length) return json3({error: "invalid_client_registration"}, 400);
     await env.DB.prepare("INSERT INTO sso_clients(client_id,client_name,redirect_uris,allowed_scopes,enabled,created_at) VALUES(?,?,?,?,1,?)").bind(clientId, name, JSON.stringify(redirects), scopes.join(" "), (/* @__PURE__ */ new Date()).toISOString()).run();
     return json3({ client_id: clientId, client_name: name, redirect_uris: redirects, allowed_scopes: scopes }, 201);
   }
@@ -1040,6 +1187,9 @@ async function handle(request, env) {
     return json3({ ok: true }, 200, headers);
   }
   if (path === "/internal/whatsapp/send" && request.method === "POST") {
+    if (isStaging(env) && env.STAGING_OTP_DELIVERY_ENABLED !== "true") {
+      return json3({error: "staging_delivery_disabled"}, 503);
+    }
     const supplied = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
     if (!env.SSO_INTERNAL_API_KEY || supplied !== env.SSO_INTERNAL_API_KEY) return json3({ error: "unauthorized" }, 401);
     const body = await request.json();
@@ -1066,8 +1216,12 @@ async function handle(request, env) {
 }
 __name(handle, "handle");
 var index_default = {
-  async fetch(request, env) {
-    const response = await handle(request, env);
+  async fetch(request, env, ctx) {
+    if (isStaging(env) && (!/^https:\/\/domislink-sso-(?:confidential|registry)-staging\.[a-z0-9-]+\.workers\.dev$/.test(env.SSO_ISSUER || "") ||
+        env.APP_ORIGIN !== env.SSO_ISSUER || new URL(request.url).origin !== env.SSO_ISSUER)) {
+      return new Response("Invalid staging identity", {status: 503});
+    }
+    const response = await handle(request, env, ctx);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
     for (const [key, value] of Object.entries(cors)) headers.set(key, value);

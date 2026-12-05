@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/e04-sso-reproducible-build
+      - review/sso-corrective-closeout
   pull_request:
   workflow_dispatch:
 
@@ -62,7 +63,9 @@ jobs:
         run: npm audit --audit-level=moderate
 
       - name: Worker compilation without deployment
-        run: npm run build
+        run: |
+          npm run build
+          npm run build:staging
 
       - name: Verify tracked source remains unchanged
         run: git diff --exit-code

@@ -11,7 +11,7 @@ test('local D1: HTTP registration, audit rollback and rotation/revocation orderi
  const mf=await getPlatformProxy({configPath:fileURLToPath(new URL('../wrangler.local.jsonc',import.meta.url)),persist:false,remoteBindings:false,envFiles:[]});
  try {
  const db=mf.env.DB;
- for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql']){
+ for(const p of ['0001_identity_users.sql','0002_oidc_core.sql','0005_registry_registration_audit.sql','0006_confidential_clients.sql','0011_token_families.sql']){
  const sql=readFileSync(new URL('../migrations/'+p,import.meta.url),'utf8').replace(/^--.*$/gm,'');
  for(const stmt of sql.split(';').map(s=>s.trim()).filter(Boolean))await db.prepare(stmt).run();
  }
@@ -19,7 +19,7 @@ test('local D1: HTTP registration, audit rollback and rotation/revocation orderi
  const token=randomToken(32),hash=await sha256(token);
  await db.prepare("INSERT INTO sso_sessions VALUES('session',?,'alice','2026-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z')").bind(hash).run();
  const origin='https://domislink-sso-registry-staging.example.workers.dev';
- const env={DB:db,DEPLOYMENT_ENV:'staging',SSO_ISSUER:origin,REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin"}'};
+ const env={DB:db,DEPLOYMENT_ENV:'staging',APP_ORIGIN:origin,SSO_ISSUER:origin,REGISTRY_OIDC_CLIENT_ID:'dl_registry',REGISTRY_OIDC_REDIRECT_URI:'https://domislink-onelink-staging.example.workers.dev/api/auth/callback',REGISTRY_ACCESS_GRANTS:'{"alice":"admin"}'};
  const call=()=>worker.fetch(new Request(origin+'/admin/registry/register',{method:'POST',headers:{Origin:origin,'X-DomisLink-Intent':'registry',Cookie:'dl_sso_session='+token}}),env);
  await db.prepare('DROP TABLE sso_registry_registration_audit').run();
  assert.equal((await call()).status,403);

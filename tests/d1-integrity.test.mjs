@@ -19,8 +19,8 @@ function valid() {
 test('accepts complete D1 integrity evidence', () => {
   assert.deepEqual(verifyIntegrity(valid()), {
     foreignKeyViolations: 0,
-    requiredTables: 6,
-    appliedMigrations: 5
+    requiredTables: requiredTables.length,
+    appliedMigrations: expectedMigrations.length
   });
 });
 

@@ -1,0 +1,37 @@
+{
+  "main": "recovered/index.js",
+  "account_id": "03713ca2567633c4ab85e5ab8ef47cde",
+  "compatibility_date": "2025-01-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "env": {
+    "staging": {
+      "name": "domislink-sso-registry-staging",
+      "workers_dev": true,
+      "preview_urls": false,
+      "vars": {
+        "WORKER": "domislink-sso-registry-staging",
+        "APP_ENV": "staging",
+        "DEPLOYMENT_ENV": "staging",
+        "APP_ORIGIN": "https://domislink-sso-registry-staging.amaechi-u.workers.dev",
+        "SSO_ISSUER": "https://domislink-sso-registry-staging.amaechi-u.workers.dev",
+        "SSO_ALLOWED_ORIGINS": "",
+        "OIDC_KEY_ID": "domislink-sso-registry-staging",
+        "WEBAUTHN_RP_ID": "domislink-sso-registry-staging.amaechi-u.workers.dev",
+        "WEBAUTHN_RP_NAME": "DomisLink Staging",
+        "STAGING_OTP_DELIVERY_ENABLED": "false",
+        "CENTRAL_EMAIL_DELIVERY_ENABLED": "false",
+        "CENTRAL_EMAIL_MONITORING_ENABLED": "false",
+        "PAY_SERVICE_TOKENS_ENABLED": "false",
+        "SERVICE_PRINCIPAL_TOKENS_ENABLED": "false"
+      },
+      "d1_databases": [{
+        "binding": "DB",
+        "database_name": "domislink-sso-registry-staging-db",
+        "database_id": "a9fbade6-42b8-45b8-9afd-0c6558a4261d",
+        "migrations_dir": "migrations"
+      }]
+    }
+  }
+}
