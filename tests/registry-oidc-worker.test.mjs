@@ -103,9 +103,8 @@ test('staging registration checks active administrator and same-origin intent an
   assert.equal(await count(db, 'sso_sessions'), 3);
 });
 
-test('Registry operations and JWT issuance are confined to the exact staging contract', async t => {
+test('Registry registration rejects a callback from another staging account', async t => {
   const {db, register} = await fixture(t, {bindings: {
-    SSO_ISSUER: 'https://sso.domislink.com',
     REGISTRY_OIDC_REDIRECT_URI: 'https://domislink-onelink-staging.other.workers.dev/api/auth/callback'
   }});
   assert.equal((await register('admin')).status, 403);

@@ -29,11 +29,12 @@ using `wrangler.local.jsonc`.
 
 The staging Worker has OIDC signing key bindings. The live discovery issuer
 and `RS256` JWKS were verified, and the configuration preserves the live key ID
-`domislink-registry-staging`. The registered client ID
-setting is still a placeholder, and the account inventory does not include
-the expected `domislink-onelink-staging` callback Worker. The Registry route
-requires an approved same-account callback, a real client ID, and explicit
-subject grants. Provider delivery and service token issuance start disabled.
+`domislink-registry-staging`. The remote staging database has zero active users
+and zero enabled clients registered for the OneLink staging callback. The
+account inventory does not include the expected `domislink-onelink-staging`
+Worker. The Registry route requires an approved same-account callback, a real
+client ID, and explicit subject grants. Provider delivery and service token
+issuance start disabled.
 
 Before a separately approved staging release, verify a recoverable staging
 backup, confirm the candidate SHA and remote ledger prefix, and verify the
