@@ -24,6 +24,7 @@ assert.equal(config.d1_databases[0].database_id,"a9fbade6-42b8-45b8-9afd-0c6558a
 assert.equal(config.vars.APP_ENV,"staging");
 assert.equal(config.vars.SSO_ISSUER,"https://"+host);
 assert.equal(config.vars.APP_ORIGIN,"https://"+host);
+assert.equal(config.vars.OIDC_KEY_ID,"domislink-registry-staging");
 assert.equal(config.vars.WEBAUTHN_RP_ID,host);
 const dir=process.env.DOMISLINK_SECRET_DIR;
 console.log("Registry staging configuration: PASS");

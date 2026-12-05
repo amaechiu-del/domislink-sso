@@ -17,7 +17,7 @@
         "APP_ORIGIN": "https://domislink-sso-registry-staging.amaechi-u.workers.dev",
         "SSO_ISSUER": "https://domislink-sso-registry-staging.amaechi-u.workers.dev",
         "SSO_ALLOWED_ORIGINS": "",
-        "OIDC_KEY_ID": "domislink-sso-registry-staging",
+        "OIDC_KEY_ID": "domislink-registry-staging",
         "WEBAUTHN_RP_ID": "domislink-sso-registry-staging.amaechi-u.workers.dev",
         "WEBAUTHN_RP_NAME": "DomisLink Staging",
         "STAGING_OTP_DELIVERY_ENABLED": "false",

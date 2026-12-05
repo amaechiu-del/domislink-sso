@@ -5,6 +5,7 @@ The existing Registry staging Worker is `domislink-sso-registry-staging` in acco
 `DB` binding is `domislink-sso-registry-staging-db`
 (`a9fbade6-42b8-45b8-9afd-0c6558a4261d`). The read-only ledger inspection
 found `0001_identity_users.sql` through `0004_rate_limits.sql` in order.
+The consolidated migrations `0005` through `0014` are pending.
 The independent confidential staging database
 (`8bd15fee-5033-4c84-8c0e-02d0a6578551`) is empty and has no corresponding
 Worker in the account inventory.
@@ -26,7 +27,9 @@ using `wrangler.local.jsonc`.
 | `onelink.domislink.com` | `domislink-sellnow` |
 | `domislink-sso-gateway-migration` | Local build configuration name. No Worker exists under this name. |
 
-The staging Worker has OIDC signing key bindings. The registered client ID
+The staging Worker has OIDC signing key bindings. The live discovery issuer
+and `RS256` JWKS were verified, and the configuration preserves the live key ID
+`domislink-registry-staging`. The registered client ID
 setting is still a placeholder, and the account inventory does not include
 the expected `domislink-onelink-staging` callback Worker. The Registry route
 requires an approved same-account callback, a real client ID, and explicit

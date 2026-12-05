@@ -32,6 +32,7 @@ assert.equal(staging.vars.DEPLOYMENT_ENV, 'staging');
 assert.equal(staging.vars.APP_ORIGIN, origin);
 assert.equal(staging.vars.SSO_ISSUER, origin);
 assert.equal(staging.vars.SSO_ALLOWED_ORIGINS, '');
+assert.equal(staging.vars.OIDC_KEY_ID, 'domislink-registry-staging');
 assert.equal(staging.vars.WEBAUTHN_RP_ID, hostname);
 for (const flag of ['STAGING_OTP_DELIVERY_ENABLED', 'CENTRAL_EMAIL_DELIVERY_ENABLED',
   'CENTRAL_EMAIL_MONITORING_ENABLED', 'PAY_SERVICE_TOKENS_ENABLED', 'SERVICE_PRINCIPAL_TOKENS_ENABLED']) {
