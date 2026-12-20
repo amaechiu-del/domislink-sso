@@ -1,0 +1,5 @@
+# DomisLink SSO construction instructions
+
+Follow existing identity release gate in docs/IDENTITY-RELEASE-GATE.md and source recovery README before changes. Pinned DUIS direct-delivery standard: https://github.com/amaechiu-del/domislink-services-registry/blob/51399b5fcccff7ec51fc3685238e955836f2e700/docs/DUIS_DIRECT_CLOUDFLARE_DELIVERY.md
+
+Preserve production issuer, client registrations, secrets, routes and shared Church identity database. Do not use the production-targeted recovered gateway config as staging. Use existing staging registry only with reviewed exact callback, actual token-purpose contract, tenant authorization, isolated bindings and prior approval. Do not repurpose Registry grants to grant academy roles. No new identity provider, database, migration, live provider call, or rotation without explicit authorization. Use GitHub Actions and existing release checks; require independent review of seven post-upload evidence gates. Offline evidence validator is structural only, not proof of live authorization or deployment. Prefer existing central identity services and continue independent tests; do not fabricate hosted acceptance.
