@@ -1,0 +1,7 @@
+# Academy staging opaque-token consumer contract
+
+Source observation: recovered gateway at 80532c4086c2a40e09aa13a9dc7f0538d8af2a25, not live verification. Ordinary clients receive opaque access tokens; `/oauth/userinfo` performs an active/non-revoked/unexpired token lookup and returns exact `sub` and client-bound `aud`. Special Registry and AdStudio signed access tokens are not interchangeable. An ID token is not an API bearer.
+
+SDK `sdk/academy-staging-userinfo.mjs` is opt-in and pins the proposed dedicated staging issuer, origins and client IDs; only the exact opaque token format is sent to the exact endpoint. It bounds the response, checks audience, and returns only identity. The application still owns tenant membership and local authorization. Any callback listed by the candidate contract is proposed pending a verified registered route. The High School callback is not implemented by this SDK.
+
+OneLink repo 9bde1eb88f4ce197e699fb7fb7360ab8f642ca46 supplies an in-memory registry/PKCE contract, not a second issuer. Tests validate disabled client proposals against that unmodified contract, with explicitly enabled **local fixtures only**. There is no client registration, Access configuration, new database, migration, provider call or gateway deployment. Verify hosted discovery, actual callback, audience, userinfo revocation, tenant isolation and all acceptance gates before enabling.
