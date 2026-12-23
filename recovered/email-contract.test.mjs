@@ -1,0 +1,14 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {authorizeEmail,emailAudit} from './email-contract.mjs';
+const identity={token_use:'service',client_id:'church',scope:'email:send'};
+const policy={client_id:'church',enabled:true,templates:['notice'],daily_limit:10};
+const request={template:'notice',recipient:'user@example.test',idempotency_key:'retry-key-12345678'};
+test('authorized request retains server quota',()=>assert.equal(authorizeEmail(identity,request,policy).daily_limit,10));
+test('foreign application rejected',()=>assert.throws(()=>authorizeEmail({...identity,client_id:'other'},request,policy),/email_forbidden/));
+test('wrong scope rejected',()=>assert.throws(()=>authorizeEmail({...identity,scope:'openid'},request,policy),/email_forbidden/));
+test('unapproved template rejected',()=>assert.throws(()=>authorizeEmail(identity,{...request,template:'otp'},policy),/email_template_forbidden/));
+test('header injection rejected',()=>assert.throws(()=>authorizeEmail(identity,{...request,recipient:'a@example.test\r\nBcc:x@example.test'},policy),/email_invalid_recipient/));
+test('caller cannot override quota',()=>assert.throws(()=>authorizeEmail(identity,{...request,daily_limit:999},policy),/email_invalid_request/));
+test('invalid quota fails closed',()=>assert.throws(()=>authorizeEmail(identity,request,{...policy,daily_limit:0}),/email_quota_unconfigured/));
+test('audit excludes sensitive fields',()=>assert.deepEqual(emailAudit({client_id:'church',event_id:'12345678-1234-1234-1234-123456789abc',status:'accepted',recipient:request.recipient,otp:'123456'}),{client_id:'church',event_id:'12345678-1234-1234-1234-123456789abc',status:'accepted'}));
