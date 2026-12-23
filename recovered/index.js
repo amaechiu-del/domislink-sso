@@ -1,3 +1,4 @@
+import { identityRuntimeAllowed } from "./staging-runtime-guard.mjs";
 import { assertIdentityDeliveryAllowed, assertIdentityRecipientAllowed } from "./identity-delivery-policy.mjs";
 import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
@@ -1110,6 +1111,66 @@ async function handle(request, env) {
 __name(handle, "handle");
 var index_default = {
   async fetch(request, env) {
+    const runtimePath = new URL(request.url).pathname;
+
+    const otpRoute = [
+      "/auth/email/start",
+      "/auth/email/verify",
+      "/auth/phone/start",
+      "/auth/phone/verify"
+    ].includes(runtimePath);
+
+    const sensitiveRoute = otpRoute || [
+      "/forgot-password",
+      "/reset-password"
+    ].includes(runtimePath);
+
+    if (
+      request.method === "POST" &&
+      sensitiveRoute &&
+      !identityRuntimeAllowed(request, env)
+    ) {
+      return json({
+        error: "Identity runtime unavailable."
+      }, 503);
+    }
+
+    if (
+      request.method === "POST" &&
+      otpRoute &&
+      readCookie(
+        request.headers.get("Cookie") || "",
+        "dl_sso_session"
+      )
+    ) {
+      return json({
+        error: "Secure contact management requires separate verification."
+      }, 409);
+    }
+
+    if (
+      request.method === "POST" &&
+      env.APP_ENV === "staging" &&
+      (
+        runtimePath === "/auth/email/start" ||
+        runtimePath === "/auth/phone/start" ||
+        runtimePath === "/forgot-password"
+      )
+    ) {
+      const channelEnabled =
+        runtimePath === "/auth/phone/start"
+          ? env.STAGING_SMS_DELIVERY_ENABLED === "true"
+          : env.STAGING_EMAIL_DELIVERY_ENABLED === "true";
+
+      if (
+        env.STAGING_OTP_DELIVERY_ENABLED !== "true" ||
+        !channelEnabled
+      ) {
+        return json({
+          error: "Staging delivery is disabled."
+        }, 503);
+      }
+    }
     const response = await handle(request, env);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
@@ -1136,4 +1197,3 @@ var index_default = {
 export {
   index_default as default
 };
-
