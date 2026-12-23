@@ -1,4 +1,4 @@
-import { assertIdentityDeliveryAllowed } from "./identity-delivery-policy.mjs";
+import { assertIdentityDeliveryAllowed, assertIdentityRecipientAllowed } from "./identity-delivery-policy.mjs";
 import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
@@ -33,6 +33,7 @@ function otpCode() {
 __name(otpCode, "otpCode");
 async function sendEmailOtp(env, email, code) {
   assertIdentityDeliveryAllowed(env, "email");
+  assertIdentityRecipientAllowed(env, "email", email);
   if (!env.RESEND_API_KEY) throw new Error("Email verification is not configured yet.");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
@@ -61,6 +62,7 @@ async function sendEmailOtp(env, email, code) {
 __name(sendEmailOtp, "sendEmailOtp");
 async function sendPhoneOtp(env, phone, code) {
   assertIdentityDeliveryAllowed(env, "phone");
+  assertIdentityRecipientAllowed(env, "phone", phone);
   return sendSmsOtp(env, phone, code);
 }
 __name(sendPhoneOtp, "sendPhoneOtp");
