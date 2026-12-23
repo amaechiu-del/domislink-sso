@@ -2,6 +2,7 @@ import { assertIdentityDeliveryAllowed, assertIdentityRecipientAllowed } from ".
 import {issuePayServiceToken} from './pay-service-token.mjs';
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
+import { submitIdentityEmail } from "./identity-email-delivery.mjs";
 var __freeze = Object.freeze;
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -31,9 +32,28 @@ function otpCode() {
   return String(bytes[0] % 1e6).padStart(6, "0");
 }
 __name(otpCode, "otpCode");
-async function sendEmailOtp(env, email, code) {
+async function sendEmailOtp(env, email, code, challengeId, template) {
   assertIdentityDeliveryAllowed(env, "email");
   assertIdentityRecipientAllowed(env, "email", email);
+
+  if (env.APP_ENV === "staging") {
+    try {
+      const result = await submitIdentityEmail(env, {
+        recipient: email,
+        code,
+        challengeId,
+        template
+      });
+
+      if (result?.status !== "accepted") {
+        throw new Error("identity_submission_unconfirmed");
+      }
+
+      return;
+    } catch {
+      throw new Error("Email verification is temporarily unavailable.");
+    }
+  }
   if (!env.RESEND_API_KEY) throw new Error("Email verification is not configured yet.");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
@@ -147,7 +167,7 @@ async function startOtp(request, env, channel) {
   const code = otpCode(), id = crypto.randomUUID(), expires = new Date(now.getTime() + EMAIL_OTP_MINUTES * 6e4).toISOString();
   await env.DB.prepare("INSERT INTO sso_verification_challenges(id,channel,purpose,destination_hash,ip_hash,code_hash,attempts,created_at,expires_at) VALUES(?,?, 'signin',?,?,?,0,?,?)").bind(id, channel, destinationHash, ipHash, await sha256(id + "." + code), nowIso, expires).run();
   try {
-    if (channel === "email") await sendEmailOtp(env, destination, code);
+    if (channel === "email") await sendEmailOtp(env, destination, code, id, "identity_verification");
     else await sendPhoneOtp(env, destination, code);
   } catch (error) {
     await env.DB.prepare("UPDATE sso_verification_challenges SET consumed_at=? WHERE id=?").bind(nowIso, id).run();

@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
@@ -69,7 +69,7 @@ test("both identity delivery adapters invoke the gate", () => {
   );
 
   assert.match(source,
-    /async function sendEmailOtp\(env, email, code\) \{\s*assertIdentityDeliveryAllowed\(env, "email"\)/);
+    /async function sendEmailOtp\(env, email, code, challengeId, template\) \{\s*assertIdentityDeliveryAllowed\(env, "email"\)/);
 
   assert.match(source,
     /async function sendPhoneOtp\(env, phone, code\) \{\s*assertIdentityDeliveryAllowed\(env, "phone"\)/);

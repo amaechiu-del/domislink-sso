@@ -1,6 +1,6 @@
 import { hashPassword, randomToken, sha256, readCookie } from './security.ts';
 type Env={DB:D1Database;RESEND_API_KEY?:string};
-type Views={forgot:(csrf:string,error?:string)=>string;reset:(email:string,csrf:string,error?:string)=>string;send:(env:Env,email:string,code:string)=>Promise<void>;limit:(env:Env,key:string,limit:number,window:number,now:Date)=>Promise<boolean>};
+type Views={forgot:(csrf:string,error?:string)=>string;reset:(email:string,csrf:string,error?:string)=>string;send:(env:Env,email:string,code:string,challengeId:string,template:string)=>Promise<void>;limit:(env:Env,key:string,limit:number,window:number,now:Date)=>Promise<boolean>};
 const cookie=(value:string,age=300)=>`dl_sso_csrf=${encodeURIComponent(value)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`;
 const headers=(csrf?:string)=>({'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",...(csrf?{'Set-Cookie':cookie(csrf)}:{})});
 export async function handleRecovery(request:Request,env:Env,path:string,view:Views):Promise<Response|null>{
@@ -27,7 +27,7 @@ export async function handleRecovery(request:Request,env:Env,path:string,view:Vi
   if(!user||!env.RESEND_API_KEY)return generic();
   const bytes=crypto.getRandomValues(new Uint32Array(1)),code=String(bytes[0]%1000000).padStart(6,'0'),id=randomToken(32);
   await env.DB.prepare("INSERT INTO sso_verification_challenges(id,channel,purpose,destination_hash,ip_hash,code_hash,attempts,created_at,expires_at) VALUES(?,'email','password_reset',?,?,?,0,?,?)").bind(id,destinationHash,network,await sha256(id+'.'+code),nowIso,new Date(now.getTime()+600000).toISOString()).run();
-  try{await view.send(env,email,code);}catch{await env.DB.prepare('UPDATE sso_verification_challenges SET consumed_at=? WHERE id=?').bind(nowIso,id).run();}
+  try{await view.send(env,email,code,id,"password_recovery");}catch{await env.DB.prepare('UPDATE sso_verification_challenges SET consumed_at=? WHERE id=?').bind(nowIso,id).run();}
   return generic();
  }
  const code=form.get('code')||'',password=form.get('newPassword')||'',confirm=form.get('confirmPassword')||'';
