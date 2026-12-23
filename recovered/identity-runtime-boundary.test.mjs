@@ -102,3 +102,22 @@ for (const path of [
     }
   });
 }
+
+
+test("identity interface disables implicit contact changes", async () => {
+  const response = await gateway.fetch(
+    new Request(origin + "/identity"),
+    env
+  );
+
+  assert.equal(response.status, 200);
+
+  const html = await response.text();
+
+  const button = html.match(
+    /<button\b[^>]*\bid="linkContact"[^>]*>/
+  );
+
+  assert.ok(button);
+  assert.match(button[0], /\bdisabled\b/);
+});
