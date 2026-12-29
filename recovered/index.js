@@ -1,3 +1,4 @@
+import { cleanupAttemptWindows } from "../lib/service-rate-maintenance.mjs";
 import { serviceJwksRoute, servicePublicKeys } from "../lib/service-jwks.mjs";
 import { independentServiceSigner } from "../lib/independent-service-signer.mjs";
 import { serviceNetworkIdentity } from "../lib/service-network-identity.mjs";
@@ -1077,6 +1078,12 @@ var index_default = {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   },
   async scheduled(_controller, env) {
+    if (env.SERVICE_AUTH_ENABLED === "true" && env.SERVICE_MAINTENANCE_ENABLED === "true" && env.SERVICE_DB) {
+      try {
+        const removed = await cleanupAttemptWindows({db:env.SERVICE_DB});
+        if (removed === null) console.error("service rate maintenance unconfirmed");
+      } catch { console.error("service rate maintenance failed"); }
+    }
     const now = /* @__PURE__ */ new Date();
     const nowIso = now.toISOString();
     const shortRetention = new Date(now.getTime() - 24 * 60 * 6e4).toISOString();
