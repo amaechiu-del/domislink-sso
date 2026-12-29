@@ -1,3 +1,4 @@
+import { routeServiceGateway } from "../lib/service-gateway-route.mjs";
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
 var __freeze = Object.freeze;
@@ -1051,6 +1052,9 @@ async function handle(request, env) {
 __name(handle, "handle");
 var index_default = {
   async fetch(request, env) {
+    // Service authentication remains disabled until independent signing is configured.
+    const serviceResponse = await routeServiceGateway(request, env, {});
+    if (serviceResponse) return serviceResponse;
     const response = await handle(request, env);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
