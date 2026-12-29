@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync} from 'node:crypto';
+import {servicePublicKeys,serviceJwksRoute} from '../lib/service-jwks.mjs';
+const pair=()=>{const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});return {priv:privateKey.export({type:'pkcs8',format:'pem'}),pub:publicKey.export({type:'spki',format:'pem'})};};
+test('dedicated discovery exposes only matching public service key',async()=>{
+ const service=pair(),user=pair();
+ const env={SERVICE_AUTH_ENABLED:'true',SERVICE_KEY_ID:'service-test',SERVICE_PRIVATE_KEY_PEM:service.priv,SERVICE_PUBLIC_KEY_PEM:service.pub,OIDC_PUBLIC_KEY_PEM:user.pub};
+ const result=await servicePublicKeys(env);
+ assert.equal(result.keys.length,1);
+ assert.deepEqual(Object.keys(result.keys[0]).sort(),['alg','e','kid','kty','n','use']);
+ assert.equal(result.keys[0].kid,'service-test');
+ await assert.rejects(servicePublicKeys({...env,OIDC_PUBLIC_KEY_PEM:service.pub.replace(/\n/g,'\r\n')}));
+ await assert.rejects(servicePublicKeys({...env,SERVICE_PRIVATE_KEY_PEM:user.priv}));
+ const req=new Request('https://sso.domislink.com/oauth/service-jwks');
+ assert.equal((await serviceJwksRoute(req,env)).status,200);
+ assert.equal((await serviceJwksRoute(req,{})).status,503);
+ assert.equal((await serviceJwksRoute(new Request('https://other.example/oauth/service-jwks'),env)).status,503);
+ assert.equal(await serviceJwksRoute(new Request('https://sso.domislink.com/oauth/jwks'),env),null);
+});
