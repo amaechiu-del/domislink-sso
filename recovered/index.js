@@ -1,3 +1,6 @@
+import { serviceJwksRoute, servicePublicKeys } from "../lib/service-jwks.mjs";
+import { independentServiceSigner } from "../lib/independent-service-signer.mjs";
+import { serviceNetworkIdentity } from "../lib/service-network-identity.mjs";
 import { routeServiceGateway } from "../lib/service-gateway-route.mjs";
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
@@ -1052,9 +1055,21 @@ async function handle(request, env) {
 __name(handle, "handle");
 var index_default = {
   async fetch(request, env) {
-    // Service authentication remains disabled until independent signing is configured.
-    const serviceResponse = await routeServiceGateway(request, env, {});
-    if (serviceResponse) return serviceResponse;
+    const serviceKeys = await serviceJwksRoute(request, env);
+    if (serviceKeys) return serviceKeys;
+    if (new URL(request.url).pathname === "/oauth/service-token") {
+      let deps = {};
+      if (env.SERVICE_AUTH_ENABLED === "true" && env.SERVICE_DIRECT_INGRESS_VERIFIED === "true" && new URL(request.url).origin === "https://sso.domislink.com") {
+        try {
+          const trustedNetwork = serviceNetworkIdentity(request, {directIngressVerified:true});
+          if (trustedNetwork) {
+            await servicePublicKeys(env);
+            deps = {trustedNetwork, signAccessToken: await independentServiceSigner(env)};
+          }
+        } catch { /* Fail closed through the route adapter. */ }
+      }
+      return routeServiceGateway(request, env, deps);
+    }
     const response = await handle(request, env);
     const headers = new Headers(response.headers);
     const cors = corsHeaders(request, env);
