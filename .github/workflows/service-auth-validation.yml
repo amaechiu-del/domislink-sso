@@ -13,4 +13,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test tests/service-credentials.test.mjs tests/service-permissions.test.mjs tests/service-token.test.mjs tests/service-signer.test.mjs tests/service-token-verifier.test.mjs tests/d1-service-repository.test.mjs
+      - run: node --test tests/service-credentials.test.mjs tests/service-permissions.test.mjs tests/service-token.test.mjs tests/service-signer.test.mjs tests/service-token-verifier.test.mjs tests/d1-service-repository.test.mjs tests/service-credential-lifecycle.test.mjs
