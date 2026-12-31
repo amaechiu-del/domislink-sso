@@ -1,3 +1,4 @@
+import { platformDigitalId } from "../platform-digital-id.mjs";
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
 var __freeze = Object.freeze;
@@ -785,6 +786,8 @@ async function fetchCurrentUser(request, env) {
 __name(fetchCurrentUser, "fetchCurrentUser");
 async function handle(request, env) {
   const url = new URL(request.url), path = url.pathname;
+  const platformId = await platformDigitalId(request, env, {sessionHash: async(req)=>{const token=readCookie(req.headers.get("Cookie")||void 0,"dl_sso_session");return token?sha256(token):null;}});
+  if(platformId)return platformId;
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(request, env) });
   const recovery=await handleRecovery(request,env,path,{forgot:forgotPasswordHtml,reset:resetPasswordHtml,send:sendEmailOtp,limit:consumeRateLimit});
   if(recovery)return recovery;
@@ -798,7 +801,7 @@ async function handle(request, env) {
     const passkeys = await env.DB.prepare("SELECT COUNT(*) AS total FROM sso_passkeys WHERE user_id=?").bind(user.id).first();
     return json3({ authenticated: true, user: { id: user.id, fullName: user.fullName }, passkeyCount: passkeys?.total || 0 });
   }
-  if (path === "/" || path === "/install" || path === "/account") return new Response(identityPwaHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Permissions-Policy": "publickey-credentials-get=(self), publickey-credentials-create=(self)" } });
+  if (path === "/" || path === "/install" || path === "/account") return new Response(env.SSO_PLATFORM_DIGITAL_ID_ENABLED==="true" ? identityPwaHtml.replace("</body>",'<p style="text-align:center"><a href="/digital-id">Register or manage my DomisLink Digital ID</a></p></body>') : identityPwaHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Permissions-Policy": "publickey-credentials-get=(self), publickey-credentials-create=(self)" } });
   if (path === "/manifest.webmanifest") return new Response(JSON.stringify(identityManifest), { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "public, max-age=3600" } });
   if (path === "/icon.svg") return new Response(identityIcon, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
   if (path === "/sw.js") return new Response(identityServiceWorker, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache", "Service-Worker-Allowed": "/" } });
@@ -826,7 +829,7 @@ async function handle(request, env) {
     }
   }
   if (path === "/login" && request.method === "GET") { const csrf=randomToken(24); return new Response(loginHtml(safeInternalReturn(url.searchParams.get("return_to")||""),csrf), {headers:{"Content-Type":"text/html; charset=utf-8","Set-Cookie":cookie("dl_sso_csrf",csrf,600),"Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff"}}); }
-  if (path === "/identity" && request.method === "GET") return new Response(identityPwaHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Permissions-Policy": "publickey-credentials-get=(self), publickey-credentials-create=(self)" } });
+  if (path === "/identity" && request.method === "GET") return new Response(env.SSO_PLATFORM_DIGITAL_ID_ENABLED==="true" ? identityPwaHtml.replace("</body>",'<p style="text-align:center"><a href="/digital-id">Register or manage my DomisLink Digital ID</a></p></body>') : identityPwaHtml, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; worker-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Permissions-Policy": "publickey-credentials-get=(self), publickey-credentials-create=(self)" } });
   if (path === "/login" && request.method === "POST") {
     const form = await request.formData();
     const csrf = String(form.get("csrf") || ""), csrfCookie = readCookie(request.headers.get("Cookie") || void 0, "dl_sso_csrf");

@@ -1,7 +1,7 @@
 name: SSO migration validation
 on:
   push:
-    branches: [main, feature/lifecycle-service-principals]
+    branches: [main, feature/lifecycle-service-principals, feature/community-digital-id]
   pull_request:
 permissions:
   contents: read
@@ -15,5 +15,6 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npm run test
+      - run: npm run check
       - run: npm run db:local:verify
       - run: npm run build

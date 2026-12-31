@@ -1,6 +1,6 @@
 {
   "name": "domislink-sso-local",
-  "main": "recovered/index.js",
+  "main": "digital-id-entry.mjs",
   "compatibility_date": "2025-01-09",
   "compatibility_flags": [
     "nodejs_compat"

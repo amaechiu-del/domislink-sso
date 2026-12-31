@@ -8,3 +8,5 @@ node_modules/
 # Offline machine credentials
 service-*.secret
 service-*.sql
+
+worker-configuration.d.ts
