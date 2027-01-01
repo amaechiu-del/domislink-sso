@@ -109,7 +109,7 @@ async function createOrFindUser(env, channel, destination, fullName) {
   if (!user) {
     const syntheticEmail = "phone." + (await sha256(phone)).slice(0, 28) + "@phone.domislink.invalid";
     const id = crypto.randomUUID();
-    await env.DB.prepare("INSERT INTO users(id,email,password_hash,full_name,phone,status,created_at,updated_at) VALUES(?,?,NULL,?,?,?,'active',?,?)").bind(id, syntheticEmail, fullName.trim().slice(0, 120) || "DomisLink User", phone, now, now).run();
+    await env.DB.prepare("INSERT INTO users(id,email,password_hash,full_name,phone,status,created_at,updated_at) VALUES(?,?,NULL,?,?,'active',?,?)").bind(id, syntheticEmail, fullName.trim().slice(0, 120) || "DomisLink User", phone, now, now).run();
     user = { id, email: syntheticEmail, full_name: fullName.trim().slice(0, 120) || "DomisLink User", phone, status: "active" };
   }
   await claimVerifiedPhone(env, phone, user.id, now);
