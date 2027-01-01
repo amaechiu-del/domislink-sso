@@ -1,0 +1,7 @@
+# Google-first central SSO adapter (AUTH-G01–G03 review only)
+
+This independently tested provider verification and subject-resolution component is not wired to the Worker. It does not create sessions or user records, alter existing phone/email authentication, publish routes, apply migrations, or call Google in tests. The candidate callback path is /auth/google/callback; its exact provider registration has not been established.
+
+Required before integration: confirm the existing Google client and exact redirect metadata for each issuer, configure its server-only secret without disclosing values, approve and locally rehearse an additive D1 provider mapping and transaction schema that preserves current central user IDs. Bind the transaction port to an atomically single-use, browser-bound, bounded and expiring D1 store. Bind the identity lookup to exact Google issuer/subject mapping. An email match cannot authenticate any existing central user. Explicit authenticated account linking and atomic new-account provisioning require separate tested flows, including collisions, disabled accounts and concurrent operations. Only the existing central SSO session implementation may issue a session after those checks.
+
+The adapter's mock tests exercise PKCE, state, nonce, RSA signature, fixed endpoints, issuer/audience and verified-email checks, callback replay/expiry and no email auto-link. Neither these tests nor this source commit establish a live Google sign-in flow.
