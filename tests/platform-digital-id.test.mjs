@@ -41,7 +41,7 @@ test('active account can revoke effective suspension after losing verified conta
  db.exec("UPDATE users SET email_verified_at=NULL WHERE id='alice'");
  assert.equal((await status('alice')).status,'suspended');
  const page=await req('/digital-id','alice-session',issuer,'GET');const html=await page.text();
- assert.match(html,/Suspended/);assert.match(html,/still revoke this ID even without verified contact/);assert.match(html,/Revoke my platform ID/);assert.match(html,/does not delete your account, remove existing reports or sign you out/);assert.doesNotMatch(html,/Register my Digital ID|a@example.test|alice-session/);assert.equal(page.headers.get('cache-control'),'no-store');
+ assert.match(html,/Suspended/);assert.match(html,/still revoke this ID even without verified contact/);assert.match(html,/Revoke my platform ID/);assert.match(html,/does not delete your account, remove existing reports or sign you out/);assert.doesNotMatch(html,/Register my Digital ID|a@example.test|alice-session/);assert.equal(page.headers.get('cache-control'),'no-store');assert.equal(page.headers.get('referrer-policy'),'same-origin');
  assert.equal((await req('/digital-id/revoke')).status,303);assert.equal((await status('alice')).status,'revoked');
  db.exec("UPDATE users SET email_verified_at='2026-01-01' WHERE id='alice'");
  assert.equal((await req('/digital-id/register')).status,409);assert.equal((await status('alice')).status,'revoked');
