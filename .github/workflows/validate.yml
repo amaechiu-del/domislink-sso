@@ -1,7 +1,7 @@
 name: SSO migration validation
 on:
   push:
-    branches: [main, feature/lifecycle-service-principals, feature/community-digital-id]
+    branches: [main, feature/lifecycle-service-principals, feature/community-digital-id, review/google-oidc-adapter]
   pull_request:
 permissions:
   contents: read
