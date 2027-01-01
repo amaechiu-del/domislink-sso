@@ -1,3 +1,4 @@
+import {clientGrantAllowed} from "./oauth-client-policy.mjs";
 const audience='domislink-city', purpose='community-square-report', version='platform-reporting-v1';
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
 const validSubject=s=>typeof s==='string'&&s.length>0&&s.length<=255;
@@ -5,7 +6,9 @@ const enabled=env=>env.SSO_PLATFORM_DIGITAL_ID_ENABLED==='true'&&env.DB&&['https
 const approvedContact="(u.email_verified_at IS NOT NULL OR EXISTS(SELECT 1 FROM sso_verified_phones p WHERE p.user_id=u.id AND p.phone_e164=u.phone))";
 const digest=async token=>btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 export async function reporterStatus(env,request) {
- if(!enabled(env)||!request||request.audience!==audience||request.purpose!==purpose||!validSubject(request.subject))throw Error('Unavailable');
+ if(!enabled(env)||!request||request.audience!==audience||request.purpose!==purpose||!validSubject(request.subject)||!env.CITY_OIDC_CLIENT_ID)throw Error('Unavailable');
+ const client=await env.DB.prepare('SELECT enabled,allowed_scopes FROM sso_clients WHERE client_id=? AND enabled=1').bind(env.CITY_OIDC_CLIENT_ID).first();
+ if(!clientGrantAllowed(client,'openid'))throw Error('Unavailable');
  const row=await env.DB.prepare(`SELECT u.status AS user_status,d.status AS id_status, ${approvedContact} AS contact_verified FROM users u LEFT JOIN sso_platform_digital_ids d ON d.user_id=u.id WHERE u.id=?`).bind(request.subject).first();
  const status=!row?.id_status?'unregistered':row.id_status==='revoked'?'revoked':row.user_status!=='active'||!row.contact_verified||row.id_status==='suspended'?'suspended':'active';
  return {issuer:env.SSO_ISSUER,subject:request.subject,audience,purpose,registered:status==='active',status};
@@ -13,8 +16,8 @@ export async function reporterStatus(env,request) {
 export async function citySubject(env,request){
  if(!enabled(env)||!request||request.audience!==audience||request.purpose!=='city-access-token'||!env.CITY_OIDC_CLIENT_ID||typeof request.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(request.token))throw Error('Unauthorized');
  const now=new Date().toISOString();
- const row=await env.DB.prepare("SELECT u.id,t.client_id FROM sso_access_tokens t JOIN users u ON u.id=t.user_id JOIN sso_clients c ON c.client_id=t.client_id WHERE t.token_hash=? AND t.client_id=? AND c.enabled=1 AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active'").bind(await digest(request.token),env.CITY_OIDC_CLIENT_ID,now).first();
- if(!row||!validSubject(row.id))throw Error('Unauthorized');
+ const row=await env.DB.prepare("SELECT u.id,t.client_id,t.scope,c.enabled,c.allowed_scopes FROM sso_access_tokens t JOIN users u ON u.id=t.user_id JOIN sso_clients c ON c.client_id=t.client_id WHERE t.token_hash=? AND t.client_id=? AND c.enabled=1 AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active'").bind(await digest(request.token),env.CITY_OIDC_CLIENT_ID,now).first();
+ if(!row||!validSubject(row.id)||!clientGrantAllowed(row,row.scope))throw Error('Unauthorized');
  return {issuer:env.SSO_ISSUER,subject:row.id,clientId:row.client_id,audience,purpose:'city-access-token'};
 }
 function page(message,button=''){

@@ -1,4 +1,5 @@
 import { platformDigitalId } from "../platform-digital-id.mjs";
+import { clientGrantAllowed, storeUserTokenPair } from "../oauth-client-policy.mjs";
 import { sendSmsOtp } from "../sms.ts";
 import { handleRecovery } from "../recovery.ts";
 var __freeze = Object.freeze;
@@ -776,10 +777,10 @@ async function handleWhatsAppWebhook(request, env) {
 }
 __name(handleWhatsAppWebhook, "handleWhatsAppWebhook");
 async function fetchCurrentUser(request, env) {
-  const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  const token = /^Bearer\s+([A-Za-z0-9_-]{43})$/i.exec(request.headers.get("Authorization") || "")?.[1];
   if (!token) return null;
-  const row = await env.DB.prepare("SELECT u.id,u.email,u.full_name,u.email_verified_at,u.phone,t.client_id,t.scope FROM sso_access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active' LIMIT 1").bind(await sha256(token), (/* @__PURE__ */ new Date()).toISOString()).first();
-  if (!row) return null;
+  const row = await env.DB.prepare("SELECT u.id,u.email,u.full_name,u.email_verified_at,u.phone,t.client_id,t.scope,c.allowed_scopes,c.enabled FROM sso_access_tokens t JOIN users u ON u.id=t.user_id JOIN sso_clients c ON c.client_id=t.client_id WHERE t.token_hash=? AND t.revoked_at IS NULL AND t.expires_at>? AND u.status='active' AND c.enabled=1 LIMIT 1").bind(await sha256(token), (/* @__PURE__ */ new Date()).toISOString()).first();
+  if (!row || !clientGrantAllowed(row,row.scope)) return null;
   const verifiedPhone = row.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(row.id, row.phone).first() : null;
   return { id: row.id, email: row.email_verified_at ? row.email : void 0, phone: verifiedPhone?.phone_e164, fullName: row.full_name, clientId: row.client_id, scope: row.scope };
 }
@@ -914,21 +915,20 @@ async function handle(request, env) {
     }
     if (grant === "authorization_code") {
       const code = String(form.get("code") || ""), redirectUri = String(form.get("redirect_uri") || ""), verifier = String(form.get("code_verifier") || "");
+      const client = clientId && clientId.length <= 128 ? await activeClient(env,clientId) : null;
+      if (!client) return json3({ error: "invalid_grant" }, 400);
       if (!code || !verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return json3({ error: "invalid_grant" }, 400);
       const codeHash = await sha256(code);
       const candidate = await env.DB.prepare("SELECT user_id,nonce,scope,code_challenge FROM sso_authorization_codes WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>?").bind(codeHash, clientId, redirectUri, (/* @__PURE__ */ new Date()).toISOString()).first();
-      if (!candidate) return json3({ error: "invalid_grant" }, 400);
+      if (!candidate || !clientGrantAllowed(client,candidate.scope,redirectUri)) return json3({ error: "invalid_grant" }, 400);
       const verifierHash = b64url2(new Uint8Array(await crypto.subtle.digest("SHA-256", enc2.encode(verifier))));
       if (verifierHash !== candidate.code_challenge) return json3({ error: "invalid_grant" }, 400);
-      const row = await env.DB.prepare("UPDATE sso_authorization_codes SET used_at=? WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>? RETURNING user_id,nonce,scope").bind((/* @__PURE__ */ new Date()).toISOString(), codeHash, clientId, redirectUri, (/* @__PURE__ */ new Date()).toISOString()).first();
+      const row = await env.DB.prepare("UPDATE sso_authorization_codes SET used_at=? WHERE code_hash=? AND client_id=? AND redirect_uri=? AND used_at IS NULL AND expires_at>? AND user_id=? AND scope=? AND code_challenge=? AND EXISTS(SELECT 1 FROM sso_clients c WHERE c.client_id=? AND c.enabled=1 AND c.allowed_scopes=? AND c.redirect_uris=?) AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.status='active') RETURNING user_id,nonce,scope").bind((/* @__PURE__ */ new Date()).toISOString(), codeHash, clientId, redirectUri, (/* @__PURE__ */ new Date()).toISOString(),candidate.user_id,candidate.scope,candidate.code_challenge,clientId,client.allowed_scopes,client.redirect_uris,candidate.user_id).first();
       if (!row) return json3({ error: "invalid_grant" }, 400);
       const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
       if (!user) return json3({ error: "invalid_grant" }, 400);
       const access = randomToken(32), refresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3), refreshExpiry = new Date(now.getTime() + REFRESH_SECONDS * 1e3);
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(access), clientId, user.id, row.scope, accessExpiry.toISOString()),
-        env.DB.prepare("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(refresh), clientId, user.id, row.scope, refreshExpiry.toISOString())
-      ]);
+      if(!await storeUserTokenPair(env,client,user.id,row.scope,await sha256(access),accessExpiry.toISOString(),await sha256(refresh),refreshExpiry.toISOString()))return json3({error:"invalid_grant"},400);
       const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
       const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), nonce: row.nonce || void 0, email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
       const apiToken = clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
@@ -936,15 +936,17 @@ async function handle(request, env) {
     }
     if (grant === "refresh_token") {
       const refresh = String(form.get("refresh_token") || "");
-      const row = await env.DB.prepare("UPDATE sso_refresh_tokens SET revoked_at=? WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>? RETURNING user_id,scope").bind((/* @__PURE__ */ new Date()).toISOString(), await sha256(refresh), clientId, (/* @__PURE__ */ new Date()).toISOString()).first();
+      const client = clientId && clientId.length <= 128 ? await activeClient(env,clientId) : null;
+      if (!client || !refresh || refresh.length>256) return json3({error:"invalid_grant"},400);
+      const refreshHash=await sha256(refresh),checkedAt=new Date().toISOString();
+      const candidate=await env.DB.prepare("SELECT user_id,scope FROM sso_refresh_tokens WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>?").bind(refreshHash,clientId,checkedAt).first();
+      if(!candidate||!clientGrantAllowed(client,candidate.scope))return json3({error:"invalid_grant"},400);
+      const row = await env.DB.prepare("UPDATE sso_refresh_tokens SET revoked_at=? WHERE token_hash=? AND client_id=? AND revoked_at IS NULL AND expires_at>? AND user_id=? AND scope=? AND EXISTS(SELECT 1 FROM sso_clients c WHERE c.client_id=? AND c.enabled=1 AND c.allowed_scopes=? AND c.redirect_uris=?) AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.status='active') RETURNING user_id,scope").bind(new Date().toISOString(),refreshHash,clientId,new Date().toISOString(),candidate.user_id,candidate.scope,clientId,client.allowed_scopes,client.redirect_uris,candidate.user_id).first();
       if (!row) return json3({ error: "invalid_grant" }, 400);
       const user = await env.DB.prepare("SELECT id,email,full_name,email_verified_at,phone FROM users WHERE id=? AND status='active'").bind(row.user_id).first();
       if (!user) return json3({ error: "invalid_grant" }, 400);
       const access = randomToken(32), nextRefresh = randomToken(48), now = /* @__PURE__ */ new Date(), accessExpiry = new Date(now.getTime() + ACCESS_SECONDS * 1e3);
-      await env.DB.batch([
-        env.DB.prepare("INSERT INTO sso_access_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(access), clientId, user.id, row.scope, accessExpiry.toISOString()),
-        env.DB.prepare("INSERT INTO sso_refresh_tokens(token_hash,client_id,user_id,scope,expires_at) VALUES(?,?,?,?,?)").bind(await sha256(nextRefresh), clientId, user.id, row.scope, new Date(now.getTime() + REFRESH_SECONDS * 1e3).toISOString())
-      ]);
+      if(!await storeUserTokenPair(env,client,user.id,row.scope,await sha256(access),accessExpiry.toISOString(),await sha256(nextRefresh),new Date(now.getTime()+REFRESH_SECONDS*1e3).toISOString()))return json3({error:"invalid_grant"},400);
       const phoneVerified = user.phone ? await env.DB.prepare("SELECT phone_e164 FROM sso_verified_phones WHERE user_id=? AND phone_e164=? LIMIT 1").bind(user.id, user.phone).first() : null;
       const token = await idToken(env, { sub: user.id, aud: clientId, exp: Math.floor(accessExpiry.getTime() / 1e3), email: row.scope.includes("email") && user.email_verified_at ? user.email : void 0, email_verified: row.scope.includes("email") ? Boolean(user.email_verified_at) : void 0, phone_number: row.scope.includes("phone") && phoneVerified ? user.phone : void 0, phone_number_verified: row.scope.includes("phone") ? Boolean(phoneVerified) : void 0, name: row.scope.includes("profile") ? user.full_name : void 0 });
       const apiToken = clientId === "domislink-adstudio" ? await adstudioAccessToken(env, user.id) : access;
